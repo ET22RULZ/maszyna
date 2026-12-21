@@ -266,6 +266,18 @@ bool physics::Vehicle::readBPT(std::string const &line)
 	return true;
 }
 
+namespace
+{
+// The old readers accept a numeric prefix and default missing columns. The optional
+// battery tables need complete numbers, including an integral string length.
+template <typename... Values>
+bool batteryRow(std::string const &line, Values &...values)
+{
+	cParser parser(line);
+	return (cParser::parseNumber(parser.getToken<std::string>(false), values) && ...) && !parser.getTokens(1, false);
+}
+} // namespace
+
 bool physics::Vehicle::readRList(std::string const &Input)
 {
 
@@ -283,10 +295,20 @@ bool physics::Vehicle::readRList(std::string const &Input)
 		return false;
 	}
 	parser >> RList[idx].Relay >> RList[idx].R >> RList[idx].Bn >> RList[idx].Mn >> RList[idx].AutoSwitch;
+	RList[idx].sectionsInSeries = 0;
 
 	if (true == parser.getTokens(1, false))
 	{
 		parser >> RList[idx].ScndAct;
+		if (parser.getTokens(1, false))
+		{
+			TScheme row;
+			int automatic{};
+			if (!batteryRow(Input, row.Relay, row.R, row.Bn, row.Mn, automatic, row.ScndAct, row.sectionsInSeries)
+			    || (automatic != 0 && automatic != 1))
+				return false;
+			RList[idx].sectionsInSeries = row.sectionsInSeries;
+		}
 	}
 	else
 	{
@@ -874,6 +896,116 @@ bool physics::Vehicle::LoadFIZ_Text(std::string const &Text)
 	return LoadFIZ_Parse(fizparser);
 }
 
+// Local to one load. Power: may follow the tables, so only enforce the stricter
+// requirements when the complete definition explicitly selects a battery model.
+struct physics::Vehicle::BatteryInput
+{
+	std::vector<TractionBattery::OcvPoint> curve;
+	std::array<bool, MotorParametersArraySize + 1> motorRows{};
+	bool requested{};
+	int powerLines{};
+	bool readingCurve{};
+	bool sawCurve{};
+	int rows{};
+	int badRow{};
+	std::string curveError;
+
+	void noteMotor(std::string const &line, bool const valid)
+	{
+		// A reload can leave parameters at positions absent from this definition.
+		int index{};
+		std::string_view token{line};
+		token.remove_prefix(std::min(token.find_first_not_of(" \t"), token.size()));
+		if (valid && cParser::parseNumber(token.substr(0, token.find_first_of(" \t")), index) && index >= 0 && index <= MotorParametersArraySize)
+			motorRows[index] = true;
+	}
+
+	bool readCurve(std::string const &line)
+	{
+		if (issection("AccuOCV:", line))
+		{
+			if (sawCurve)
+				curveError = "duplicate AccuOCV table";
+			sawCurve = true;
+			readingCurve = true;
+			return true;
+		}
+		if (!readingCurve)
+			return false;
+		if (issection("END-OCV", line))
+		{
+			readingCurve = false;
+			return true;
+		}
+		if (line.find(':') != std::string::npos)
+		{
+			// Let the next header through, especially a Power line after the table.
+			curveError = "AccuOCV missing END-OCV";
+			readingCurve = false;
+			return false;
+		}
+		TractionBattery::OcvPoint point;
+		if (!batteryRow(line, point.soc, point.cellVoltage) || point.soc < 0 || point.soc > 1 || point.cellVoltage <= 0
+		    || (!curve.empty() && (point.soc <= curve.back().soc || point.cellVoltage < curve.back().cellVoltage)))
+		{
+			if (curveError.empty())
+				curveError = std::format("invalid AccuOCV row {} (SOC, volts per cell)", curve.size() + 1);
+		}
+		else
+			curve.emplace_back(point);
+		return true;
+	}
+
+	bool apply(Vehicle &vehicle, std::map<std::string, std::string, std::less<>> const &lines)
+	{
+		vehicle.tractionBattery.reset();
+		if (!requested)
+			return true;
+		auto const power{lines.find("Power")};
+		if (power == lines.end() || powerLines != 1)
+		{
+			WriteLog("AccuModel requires a single Power section");
+			return false;
+		}
+		if (!lines.contains("Engine") || !lines.contains("Wheels"))
+		{
+			WriteLog("AccuModel requires Engine and Wheels sections");
+			return false;
+		}
+
+		TractionBattery pack;
+		double initialSoc{};
+		if (!vehicle.readBatteryPower(power->second, pack.config, initialSoc))
+			return false;
+		if (!curveError.empty() || readingCurve || curve.size() < 2 || curve.front().soc != 0 || curve.back().soc != 1)
+		{
+			WriteLog(curveError.empty() ? "AccuOCV requires SOC from 0 to 1 and END-OCV" : curveError);
+			return false;
+		}
+		if (badRow != 0)
+		{
+			WriteLog(std::format("RList row {}: expected Relay R Bn Mn AutoSwitch ScndAct Ns", badRow));
+			return false;
+		}
+		auto const list{lines.find("RList")};
+		int size{};
+		if (list == lines.end() || !cParser::parseNumber(extract_value("Size", list->second), size)
+		    || size < 1 || size > ResArraySize || size != vehicle.RlistSize || size != rows - 1 || startRLIST)
+		{
+			WriteLog("RList requires rows 0 through Size and END-RL for AccuModel");
+			return false;
+		}
+		for (std::size_t index = 0; index < motorRows.size(); ++index)
+			if (!motorRows[index])
+				vehicle.MotorParam[index] = {};
+		pack.config.ocv = std::move(curve);
+		if (!vehicle.setupTractionBattery(pack, initialSoc))
+			return false;
+		vehicle.tractionBattery.emplace(std::move(pack));
+		return true;
+	}
+};
+
 bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 {
 	LISTLINE = 0;
@@ -909,6 +1041,7 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 	// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 	std::map<std::string, std::string, std::less<>> fizlines;
 	std::string inputline;
+	BatteryInput battery;
 	while (fizparser.ok())
 	{
 
@@ -936,13 +1069,29 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 			continue;
 		}
 
+		if (issection("Power:", inputline))
+		{
+			++battery.powerLines;
+			if (inputline.find(" AccuModel=") != std::string::npos || inputline.find("\tAccuModel=") != std::string::npos)
+			{
+				std::ranges::replace(inputline, '\t', ' ');
+				battery.requested = true;
+			}
+		}
+		if (battery.readCurve(inputline))
+		{
+			startBPT = false;
+			continue;
+		}
 		if (LoadFIZ_TableEnd(inputline) || LoadFIZ_Section(inputline, fizlines) || LoadFIZ_TableSection(inputline, fizlines))
 		{
 			continue;
 		}
-		LoadFIZ_TableRow(inputline);
+		LoadFIZ_TableRow(inputline, battery);
 	} // while line
 	loadFizCircuit(fizlines);
+	if (!battery.apply(*this, fizlines))
+		ConversionError = 1;
 	// Operacje na zebranych parametrach - przypisywanie do wlasciwych zmiennych i ustawianie
 	// zaleznosci
 
@@ -1614,7 +1763,7 @@ bool physics::Vehicle::LoadFIZ_TableSection(std::string const &inputline, std::m
 }
 
 // a row of the table being read
-void physics::Vehicle::LoadFIZ_TableRow(std::string const &inputline)
+void physics::Vehicle::LoadFIZ_TableRow(std::string const &inputline, BatteryInput &battery)
 {
 	// ...and finally, table parsers.
 	// NOTE: once table parsing is enabled it lasts until switched off, when another section is recognized
@@ -1625,17 +1774,19 @@ void physics::Vehicle::LoadFIZ_TableRow(std::string const &inputline)
 	}
 	if (true == startMPT)
 	{
-		readMPT(inputline);
+		battery.noteMotor(inputline, readMPT(inputline));
 		return;
 	}
 	if (true == startMPT0)
 	{
-		readMPT0(inputline);
+		battery.noteMotor(inputline, readMPT0(inputline));
 		return;
 	}
 	if (true == startRLIST)
 	{
-		readRList(inputline);
+		++battery.rows;
+		if ((!readRList(inputline) || battery.rows != LISTLINE) && battery.badRow == 0)
+			battery.badRow = battery.rows;
 		return;
 	}
 	if (true == startUCLIST)

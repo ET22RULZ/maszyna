@@ -1,0 +1,53 @@
+// EPA42. Parser and setup fixture only. The series motor drive does not draw from this pack yet.
+// The proposed rebuild of the SP42, topic 3252/17 (1976), pp. 52-53, fig. 2:
+// two 170 kW LSa-430 motors, four equal sections sharing 360 TS8u cells, 760 Ah per series string.
+// The dimensions, brakes and couplers below are placeholders from tests/unit/data/wagon.json.
+Param. Category=train M=64000 Vmax=90 PWR=340
+Dimensions: L=26.8 H=4.7 W=2.88 Cx=0.15
+Wheels: D=1.100 Tw=1.435 Axle=Bo'2' Ad=2.5 Bd=19.5 Rmin=80 BearingType=Roll
+Brake: BrakeValve=KE NBpA=6 MBF=15 MaxBP=3.8 TareMaxBP=2.3 BCN=12 BCR=0.127 BCD=0.04 BCM=1.5 BCS=0.9 BSA=0 BM=Disk1 BVV=125
+BuffCoupl. CType=Screw kB=9200 DmaxB=0.11 FmaxB=600 kC=4800 DmaxC=0.1 FmaxC=850 beta=0.58 AllowedFlag=115
+Cntrl. BrakeSystem=Pneumatic LocalBrake=ManualBrake BrakeDelays=P MaxBPMass=63 MCPN=14 SCIM=1
+
+// Only AccuModel=LeadAcid on the engine supply enables the model. Cap is in Ah per section.
+// The following are synthetic values for tests. R0 and Rp in ohms per cell, Tau in seconds.
+// Voltage limits are V/cell, currents A/section, overload time in seconds. SOC and charge efficiency are fractions.
+// Omitted AccuMinSOC, AccuMaxSOC, AccuTemperature, AccuChargeI and AccuChargeEfficiency default to 0, 1, 20 C, 0 A and 1.
+// AccuSections is a positive 16-bit count. AccuInitialSOC sets the initial charge of every section.
+Power: EnginePower=Accumulator Cap=760 AccuModel=LeadAcid AccuSections=4 CellsPerSection=90 AccuR0=0.00022222222222222223 AccuRp=0.00011111111111111112 AccuTau=20 AccuMinV=1.5 AccuResetV=1.8 AccuMaxV=2.5 AccuContinuousI=800 AccuPeakI=1200 AccuOverloadTime=5 AccuChargeI=150 AccuChargeEfficiency=0.9 AccuMinSOC=0 AccuResetSOC=0.05 AccuMaxSOC=1 AccuInitialSOC=1 AccuTemperature=20
+
+// SOC from 0 to 1 in increasing order and open circuit volts per cell in nondecreasing order.
+AccuOCV:
+0 2.0
+1 2.0
+END-OCV
+
+// First fit for one LSa-430. Intermediate fields (71.5 and 45 percent) are estimates.
+Engine: EngineType=ElectricSeriesMotor Trans=17:75 WindingRes=0.1953
+MotorParamTable0:
+0  20.0237   156.957  0.0000  129.5567   158.615  0.0000  0
+1  21.8211   288.732  0.0000  140.8378   293.822  0.0000  0
+2  26.7900   653.025  0.0000  171.7368   664.152  0.0000  0
+3  41.5797  1737.335  0.0000  261.2790  1737.335  0.0000  0
+END-MPT
+
+// Relay R Bn Mn AutoSwitch ScndAct Ns
+// Size is the last position. Ns counts sections in series, Bn branches of Mn motors each.
+// One manual step per camshaft position for testing. The 0.72 to 0.84 ohm step follows fig. 2 provisionally.
+RList: Size=14
+ 0  0.00  0  0  0  0  1
+ 1  0.00  1  2  0  0  1
+ 2  0.12  1  2  0  0  2
+ 3  0.00  1  2  0  0  2
+ 4  0.72  1  2  0  0  4
+ 5  0.84  1  2  0  0  4
+ 6  0.12  1  2  0  0  4
+ 7  0.00  1  2  0  0  4
+ 8  0.72  2  1  0  0  4
+ 9  0.42  2  1  0  0  4
+10  0.24  2  1  0  0  4
+11  0.00  2  1  0  0  4
+12  0.00  2  1  0  1  4
+13  0.00  2  1  0  2  4
+14  0.00  2  1  0  3  4
+END-RL

@@ -36,6 +36,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/pantographs.h"
 #include "physics/components/maincircuit.h"
 #include "physics/components/lowvoltage.h"
+#include "physics/components/tractionbattery.h"
 #include "physics/components/dieselgovernor.h"
 #include "physics/components/excitationprotection.h"
 #include "physics/components/shuntcurrentrelay.h"
@@ -328,6 +329,7 @@ struct TScheme
 	int Mn = 0; /*ilosc galezi i silnikow w galezi*/ /*dla dizla Mn: czy luz czy nie*/
 	bool AutoSwitch = false; /*czy dana pozycja nastawniana jest recznie czy autom.*/
 	int ScndAct = 0; /*jesli ma bocznik w nastawniku, to ktory bocznik na ktorej pozycji*/
+	int sectionsInSeries{}; // Ns of a traction battery, independent of the motors in series (Mn)
 };
 using TSchemeTable = TScheme[ResArraySize + 1]; /*tablica rezystorow rozr.*/
 struct TDEScheme
@@ -693,6 +695,7 @@ class Vehicle
 	Wipers wipers; // the windscreen wipers (physics/components/wipers.h)
 
 	LowVoltageSupply lowVoltage; // the battery and the low voltage circuits (physics/components/lowvoltage.h)
+	TractionBattery const *TractionPack() const { return tractionBattery ? &*tractionBattery : nullptr; }
 	TrainHeating trainHeating;
 	LineBreaker lineBreaker; // the main circuit (physics/components/maincircuit.h)
 	LineContactors lineContactors;
@@ -2002,6 +2005,7 @@ class Vehicle
 
   private:
 	// the state and the definition no code outside the vehicle uses
+	std::optional<TractionBattery> tractionBattery;
 	// what a governor with steps of the fill goes by (DieselElectricGovernedRevolutions())
 	int dieselGovernorPosition() const;
 	// the engine held at the revolutions of no power whatever the controller says
@@ -2249,7 +2253,10 @@ class Vehicle
 	void loadFizCircuit(std::map<std::string, std::string, std::less<>> &fizlines);
 	void readFizCircuitSection(std::string const &inputline, std::map<std::string, std::string, std::less<>> &fizlines);
 	bool LoadFIZ_TableSection(std::string const &inputline, std::map<std::string, std::string, std::less<>> &fizlines);
-	void LoadFIZ_TableRow(std::string const &inputline);
+	struct BatteryInput;
+	void LoadFIZ_TableRow(std::string const &inputline, BatteryInput &battery);
+	bool readBatteryPower(std::string const &line, TractionBattery::Config &config, double &initialSoc) const;
+	bool setupTractionBattery(TractionBattery &battery, double initialSoc) const;
 	void LoadFIZ_Param(std::string const &line);
 	void LoadFIZ_Load(std::string const &line);
 	void LoadFIZ_Dimensions(std::string const &line);

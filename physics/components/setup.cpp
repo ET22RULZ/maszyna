@@ -28,6 +28,47 @@ http://mozilla.org/MPL/2.0/.
 #include <vector>
 #include "physics/components/internal.h"
 
+// Complete a newly read set only once, after all tables, including on a .fiz reload.
+// Camshaft changes subsequently select a connection on that same set.
+bool physics::Vehicle::setupTractionBattery(TractionBattery &battery, double const initialSoc) const
+{
+	for (int index = 0; index <= RlistSize; ++index)
+	{
+		auto const &row{RList[index]};
+		if (row.sectionsInSeries <= 0 || battery.config.sectionCount % row.sectionsInSeries != 0)
+		{
+			WriteLog(std::format("RList row {}: Ns must be a positive divisor of AccuSections", index + 1));
+			return false;
+		}
+		auto const disconnected{row.Bn == 0 && row.Mn == 0};
+		auto const connected{row.Bn > 0 && row.Mn > 0 && static_cast<long long>(row.Mn) * row.Bn == nPoweredAxles};
+		if (row.Relay < 0 || row.R < 0 || !std::isfinite(row.R) || !(index == 0 ? disconnected : connected))
+		{
+			WriteLog(std::format("RList row {}: invalid Relay, R, Bn or Mn for {} powered axles", index + 1, nPoweredAxles));
+			return false;
+		}
+		if (row.ScndAct < 0 || row.ScndAct > MotorParametersArraySize)
+		{
+			WriteLog(std::format("RList row {}: ScndAct={} out of range", index + 1, row.ScndAct));
+			return false;
+		}
+		auto const &motor{MotorParam[row.ScndAct]};
+		if (motor.Isat <= 0 || motor.mIsat <= 0 || !std::isfinite(motor.Isat) || !std::isfinite(motor.mIsat)
+		    || !std::isfinite(motor.fi) || !std::isfinite(motor.mfi) || !std::isfinite(motor.fi0) || !std::isfinite(motor.mfi0))
+		{
+			WriteLog(std::format("RList row {}: ScndAct={} has no valid motor parameters", index + 1, row.ScndAct));
+			return false;
+		}
+	}
+	if (!battery.Initialize(initialSoc))
+	{
+		WriteLog("Invalid battery limits: check AccuOCV, AccuMinV/AccuResetV/AccuMaxV, AccuMinSOC/AccuResetSOC/AccuMaxSOC, "
+		         "AccuContinuousI/AccuPeakI/AccuOverloadTime and AccuChargeI/AccuChargeEfficiency");
+		return false;
+	}
+	return true;
+}
+
 
 // *************************************************************************************************
 // Q: 20160717

@@ -23,6 +23,7 @@ http://mozilla.org/MPL/2.0/.
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <functional>
@@ -1135,6 +1136,61 @@ void physics::Vehicle::LoadFIZ_Power(std::string const &Line)
 
 	SystemPowerSource.SourceType = LoadFIZ_SourceDecode(extract_value("SystemPower", Line));
 	LoadFIZ_PowerParamsDecode(SystemPowerSource, "", Line);
+}
+
+// Only an explicit model on the engine supply opts in. SystemPower, heating and
+// lighting also use LoadFIZ_PowerParamsDecode, and keep their original meaning.
+bool physics::Vehicle::readBatteryPower(std::string const &line, TractionBattery::Config &config, double &initialSoc) const
+{
+	if (extract_value("AccuModel", line) != "LeadAcid")
+	{
+		WriteLog("Unsupported AccuModel (expected LeadAcid)");
+		return false;
+	}
+	if (EnginePowerSource.SourceType != TPowerSource::Accumulator || EngineType != TEngineType::ElectricSeriesMotor)
+	{
+		WriteLog("AccuModel requires EnginePower=Accumulator and EngineType=ElectricSeriesMotor");
+		return false;
+	}
+	auto const read = [&line](std::string const &key, auto &value, bool optional = false) {
+		auto const text{extract_value(key, line)};
+		if (optional && text.empty() && line.find(std::format(" {}=", key)) == std::string::npos)
+			return true;
+		if (cParser::parseNumber(text, value) && std::isfinite(value))
+			return true;
+		WriteLog(std::format("Missing or invalid traction battery value: {}", key));
+		return false;
+	};
+
+	// A count from a data file sizes both state and reading vectors at initialisation.
+	// Bound it at the file boundary, before any allocation or conversion to size_t.
+	std::uint16_t sections{};
+	if (!read("AccuSections", sections))
+		return false;
+	if (sections == 0)
+	{
+		WriteLog("AccuSections must be a positive 16-bit count");
+		return false;
+	}
+	config.sectionCount = sections;
+	double capacity{};
+	if (!read("CellsPerSection", config.cellsPerSection) || !read("Cap", capacity)
+	    || !read("AccuR0", config.cellOhmicResistance) || !read("AccuRp", config.cellPolarizationResistance)
+	    || !read("AccuTau", config.timeConstant) || !read("AccuInitialSOC", initialSoc))
+		return false;
+	config.capacityAh = EnginePowerSource.RAccumulator.MaxCapacity;
+	if (config.cellsPerSection <= 0 || capacity != config.capacityAh || capacity <= 0 || config.cellOhmicResistance <= 0
+	    || config.cellPolarizationResistance < 0 || config.timeConstant <= 0 || initialSoc < 0 || initialSoc > 1)
+	{
+		WriteLog("Invalid CellsPerSection, Cap, AccuR0, AccuRp, AccuTau or AccuInitialSOC");
+		return false;
+	}
+	return read("AccuMinV", config.minCellVoltage) && read("AccuMaxV", config.maxCellVoltage)
+	       && read("AccuResetV", config.resetCellVoltage) && read("AccuContinuousI", config.continuousCurrent)
+	       && read("AccuPeakI", config.peakCurrent) && read("AccuOverloadTime", config.overloadDelay)
+	       && read("AccuResetSOC", config.resetSoc) && read("AccuMinSOC", config.minSoc, true)
+	       && read("AccuMaxSOC", config.maxSoc, true) && read("AccuTemperature", config.temperatureC, true)
+	       && read("AccuChargeI", config.chargeCurrent, true) && read("AccuChargeEfficiency", config.chargeEfficiency, true);
 }
 
 // the genset of a dual-mode vehicle (eu07/maszyna#536), on the Power: line; all optional, no genset without GensetPower

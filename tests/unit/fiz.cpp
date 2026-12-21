@@ -44,6 +44,7 @@ constexpr unsigned generator_magnetisation{1 << 27};
 constexpr unsigned generator_iron_loss{1 << 28};
 constexpr unsigned diesel_part_load{1 << 29};
 constexpr unsigned diesel_fill_steps{1 << 30};
+constexpr unsigned battery_ocv{1u << 31};
 
 // the issection() calls of LoadFIZ_Parse()
 std::array const sections{
@@ -77,6 +78,7 @@ std::array const sections{
     section{"Security", ':'},
     section{"Clima", ':'},
     section{"Power", ':'},
+    section{"AccuOCV", ':', battery_ocv, "END-OCV"},
     section{"SpeedControl", ':'},
     section{"Engine", ':'},
     section{"Switches", ':'},
@@ -122,6 +124,7 @@ struct closing {
 std::array const closings{
     closing{"END-MPT", motor_table | motor_table0},
     closing{"END-RL", resistors},
+    closing{"END-OCV", battery_ocv},
     closing{"END-UCL", universal},
     closing{"END-DL", diesel},
     closing{"END-DML", diesel_momentum},
@@ -232,6 +235,9 @@ std::string section_values(section const &Section, std::string const &Line) {
 
 // the lists reading a row: the first one open, in the order of the loader's checks, which carries on past the dimmer list
 unsigned row_readers(unsigned const Active) {
+	if ((Active & battery_ocv) != 0) {
+		return battery_ocv;
+	}
 	unsigned readers{0};
 	for (unsigned list = brake_table; list <= compressors; list <<= 1) {
 		if ((Active & list) == 0) {
