@@ -858,6 +858,9 @@ void physics::Vehicle::ComputeTotalForce(double dt)
 	using enum VehicleEnd;
 	using enum wake_cause;
 
+	if (tractionBattery && (!std::isfinite(dt) || dt <= 0))
+		return;
+
 	Vel = std::abs(travelSpeed) * 3.6; // prędkość w km/h
 
 	// McZapkie-031103: sprawdzanie czy warto liczyc fizyke i inne updaty
@@ -887,6 +890,8 @@ void physics::Vehicle::ComputeTotalForce(double dt)
 
 	if (false == physicActivation)
 	{
+		if (tractionBattery)
+			restTractionBattery(dt);
 		return;
 	}
 
@@ -928,6 +933,8 @@ void physics::Vehicle::ComputeTotalForce(double dt)
 	LastSwitchingTime += dt;
 	Drive().UpdateEngineVoltage(*this, dt);
 
+	if (tractionBattery && Power <= 0)
+		restTractionBattery(dt);
 	FTrain = Power > 0 ? TractionForce(dt) : 0;
 	double FT_factor = 1.0;
 	if (EngineType == TEngineType::ElectricInductionMotor && inductionMotor.inverterRatio > 0.0)

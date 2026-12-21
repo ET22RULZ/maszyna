@@ -3,6 +3,8 @@
 #include "consist.h"
 #include "vehicle.h"
 #include "logcapture.h"
+#include "simulation/simulationsnapshot.h"
+#include <cmath>
 
 #include <algorithm>
 #include <array>
@@ -540,7 +542,7 @@ TEST_CASE("battery traction: the four connections draw 300 A per motor in either
 			test::vehicle engine{epa42(), 0.0, "test", 1};
 			connectMotors(engine, point.position, direction);
 			engine->enrot = direction * fullFieldSpeed(point.motorVoltage, 300);
-			engine->SeriesMotorTractionForce(10);
+			engine->SeriesMotorTractionForce(0.01);
 			auto const &pack{*engine->TractionPack()};
 			REQUIRE(engine->lineBreaker.IsClosed());
 			CHECK(pack.TripReason() == physics::StoragePort::Trip::none);
@@ -556,7 +558,17 @@ TEST_CASE("battery traction: the four connections draw 300 A per motor in either
 			auto const moment{direction * 20.0237 * 300 * 300 / (300 + 156.957)};
 			CHECK(engine->Mm() == doctest::Approx(moment));
 			CHECK(engine->Ft() == doctest::Approx(moment * (75.0 / 17) * 2 / 0.55));
-			CHECK(pack.TakeSnapshot().deliveredKwh == doctest::Approx(point.voltage * point.packAmps * 10 / 3.6e6));
+			// Hold 300 A as polarization changes the voltage over the ten seconds.
+			double energy{point.voltage * point.packAmps * 0.01};
+			for (int step = 1; step < 1000; ++step)
+			{
+				auto const &row{engine->RList[point.position]};
+				auto const voltage{point.voltage - row.sectionsInSeries * pack.Section(0).polarizationVoltage};
+				engine->enrot = direction * fullFieldSpeed(voltage / row.Mn, 300);
+				engine->SeriesMotorTractionForce(0.01);
+				energy += voltage * point.packAmps * 0.01;
+			}
+			CHECK(pack.TakeSnapshot().deliveredKwh == doctest::Approx(energy / 3.6e6));
 			for (std::size_t i = 0; i < 4; ++i)
 			{
 				CHECK(pack.LastPoint().sections[i].current == doctest::Approx(point.sectionAmps));
@@ -608,7 +620,7 @@ TEST_CASE("battery traction: starting and circuit resistances are upstream of bo
 	engine->CircuitRes = 0.02;
 	engine->SetMainCtrlPos(11);
 	engine->enrot = fullFieldSpeed(156, 300);
-	engine->SeriesMotorTractionForce(1);
+	engine->SeriesMotorTractionForce(0.01);
 	CHECK(engine->Im == doctest::Approx(300));
 	CHECK(engine->ResistorsFlag);
 	CHECK(engine->MainCircuitVoltage() == doctest::Approx(354));
@@ -634,7 +646,7 @@ TEST_CASE("battery traction: all three field steps use the camshaft for back EMF
 		test::vehicle engine{epa42(), 0.0, "test", 1};
 		connectMotors(engine, field.position);
 		engine->enrot = (672 - 300 * 0.1953) / (field.flux * 300 / (300 + field.saturation));
-		engine->SeriesMotorTractionForce(0.1);
+		engine->SeriesMotorTractionForce(0.01);
 		CHECK(engine->Im == doctest::Approx(300));
 		CHECK(engine->Mm() == doctest::Approx(field.torque * 300 * 300 / (300 + field.torqueSaturation)));
 	}
@@ -695,7 +707,7 @@ TEST_CASE("battery traction: rejecting a trial and pausing leave the last accept
 	test::vehicle engine{epa42(), 0.0, "test", 1};
 	connectMotors(engine, 1);
 	engine->enrot = fullFieldSpeed(89.25, 300);
-	engine->SeriesMotorTractionForce(1);
+	engine->SeriesMotorTractionForce(0.01);
 	auto const &pack{*engine->TractionPack()};
 	auto const remaining{pack.Section(0).chargeAh};
 	auto const drop{pack.Section(0).polarizationVoltage};
@@ -710,4 +722,316 @@ TEST_CASE("battery traction: rejecting a trial and pausing leave the last accept
 	CHECK(engine->Im == doctest::Approx(300));
 	CHECK(engine->MainCircuitVoltage() == doctest::Approx(178.5));
 	CHECK(engine->lineBreaker.IsClosed());
+}
+
+namespace
+{
+namespace snap = simulation::snapshot;
+using Trip = physics::StoragePort::Trip;
+
+snap::record savedBattery(test::vehicle &engine)
+{
+	snap::document file;
+	file.add("snapshot", "1");
+	engine->SnapshotSave(file.add("vehicle", "test"));
+	auto const parsed{snap::parse(snap::to_text(file))};
+	REQUIRE(parsed.problems.empty());
+	REQUIRE(parsed.records.size() == 2);
+	return parsed.records.back();
+}
+
+// A flat OCV and no polarization hold the branch current constant at a fixed speed.
+test::definition constantCurrentVehicle()
+{
+	auto definition{batteryVehicle()};
+	definition.set("Cntrl", "GroundRelayStart", "Automatic").set("Cntrl", "MainStart", "Manual")
+	    .set("Cntrl", "MainInitTime", 0.1).set("Cntrl", "Camshaft", "Yes");
+	definition.set("Light", "LMaxVoltage", 24).set("Engine", "nmax", 3000);
+	definition.set("Circuit", "ImaxLo", 540).set("Circuit", "ImaxHi", 540);
+	definition.set("Power", "AccuRp", 0).set("Power", "AccuMinSOC", 0).set("Power", "MaxVoltage", 720);
+	definition.set("AccuOCV", "rows", {{0, 2}, {1, 2}});
+	return definition;
+}
+
+void setSeriesCurrent(test::vehicle &engine, double const amps)
+{
+	engine->enrot = ((720 - 0.072 * amps) / 2 - 0.1953 * amps) / (130 * amps / (amps + 159));
+}
+} // namespace
+
+TEST_CASE("battery traction: the weakest of four series sections supplies only half a second at 360 A")
+{
+	for (int const steps : {1, 10, 100})
+	{
+		CAPTURE(steps);
+		test::vehicle engine{constantCurrentVehicle(), 0.0, "test", 1};
+		connectMotors(engine, 3);
+		setSeriesCurrent(engine, 360);
+		auto initial{savedBattery(engine)};
+		auto sections{snap::text_numbers(initial.text("packsections"))};
+		REQUIRE(sections.size() == 28);
+		sections[14] = 0.05; // the third section
+		initial.set("packsections", snap::numbers_text(sections));
+		engine->SnapshotLoad(initial);
+		auto const &pack{*engine->TractionPack()};
+		REQUIRE(pack.Section(2).chargeAh == 0.05);
+		double impulse{};
+		double forceImpulse{};
+		for (int i = 0; i < steps; ++i)
+		{
+			engine->SeriesMotorTractionForce(1.0 / steps);
+			impulse += engine->Mm() / steps;
+			forceImpulse += engine->Ft() / steps;
+			if ((i + 1) * 2 == steps)
+				CHECK(pack.TripReason() == Trip::empty);
+		}
+		auto const moment{20.0 * 360 * 360 / (360 + 157)};
+		CHECK(impulse == doctest::Approx(moment * 0.5));
+		CHECK(forceImpulse == doctest::Approx(moment * 0.5 * 2 / 0.48));
+		CHECK(pack.TripReason() == Trip::empty);
+		REQUIRE(pack.LimitingSection().has_value());
+		CHECK(*pack.LimitingSection() == 2);
+		CHECK(pack.Section(2).chargeAh == doctest::Approx(0));
+		CHECK(pack.Section(1).chargeAh == doctest::Approx(570 - 0.05));
+		CHECK(pack.TakeSnapshot().deliveredKwh == doctest::Approx((720 - 360 * 0.072) * 360 * 0.5 / 3.6e6));
+		CHECK_FALSE(engine->lineBreaker.IsClosed());
+		CHECK_FALSE(engine->lineContactors.IsClosed());
+		CHECK_FALSE(engine->FuseFlag);
+		CHECK(engine->Im == 0);
+		CHECK(engine->Itot == 0);
+		CHECK(engine->EngineVoltage == 0);
+		CHECK(engine->EnginePower == 0);
+		CHECK(pack.Current() == 0);
+		engine->MainCtrlActualPos = 0;
+		engine->SetMainCtrlPos(0);
+		CHECK_FALSE(engine->ResetTractionBatteryProtection());
+		auto const saved{savedBattery(engine)};
+		CHECK(saved.value("packsection", 0) == 3);
+		test::vehicle resumed{constantCurrentVehicle(), 0.0, "test", 1};
+		resumed->SnapshotLoad(saved);
+		CHECK(resumed->TractionPack()->TripReason() == Trip::empty);
+		CHECK(resumed->TractionPack()->LimitingSection() == pack.LimitingSection());
+		CHECK_FALSE(resumed->MainSwitchCheck());
+	}
+}
+
+TEST_CASE("battery traction: a saved section overload expires at the same instant even within a long step")
+{
+	auto definition{constantCurrentVehicle()};
+	definition.set("Power", "AccuContinuousI", 300).set("Power", "AccuOverloadTime", 0.375);
+	test::vehicle engine{definition, 0.0, "test", 1};
+	connectMotors(engine, 3);
+	setSeriesCurrent(engine, 360);
+	engine->SeriesMotorTractionForce(0.2);
+	auto const &pack{*engine->TractionPack()};
+	REQUIRE(pack.Section(1).overloadTime == doctest::Approx(0.2));
+	engine->SetMainCtrlPos(4);
+	test::vehicle resumed{definition, 0.0, "test", 1};
+	resumed->SnapshotLoad(savedBattery(engine));
+	auto const &other{*resumed->TractionPack()};
+	CHECK(resumed->MainCtrlPos() == 4);
+	CHECK(resumed->MainCtrlActualPos == 3);
+	CHECK(resumed->MainCircuitVoltage() == engine->MainCircuitVoltage());
+	CHECK(other.Current() == pack.Current());
+	CHECK(other.Section(1).overloadTime == pack.Section(1).overloadTime);
+	for (auto *vehicle : {&engine.physics(), &resumed.physics()})
+	{
+		vehicle->SeriesMotorTractionForce(0.17);
+		REQUIRE(vehicle->lineBreaker.IsClosed());
+		CHECK(vehicle->TractionPack()->Section(0).overloadTime == doctest::Approx(0.37));
+		vehicle->SeriesMotorTractionForce(0.1);
+		CHECK(vehicle->Mm() == doctest::Approx((20.0 * 360 * 360 / (360 + 157)) * 0.05));
+		CHECK_FALSE(vehicle->lineBreaker.IsClosed());
+		CHECK_FALSE(vehicle->FuseFlag);
+		CHECK(vehicle->TractionPack()->TripReason() == Trip::overload);
+		CHECK(vehicle->TractionPack()->Current() == 0);
+	}
+	CHECK(pack.TakeSnapshot().deliveredKwh == other.TakeSnapshot().deliveredKwh);
+	CHECK(pack.Section(0).chargeAh == other.Section(0).chargeAh);
+	CHECK_FALSE(engine->ResetTractionBatteryProtection());
+	engine->SetMainCtrlPos(0);
+	CHECK_FALSE(engine->ResetTractionBatteryProtection());
+	engine->MainCtrlActualPos = 0;
+	REQUIRE(engine->FuseOn(range_t::local));
+	CHECK(pack.TripReason() == Trip::none);
+	CHECK_FALSE(pack.LimitingSection().has_value());
+	CHECK_FALSE(engine->lineBreaker.IsClosed());
+	CHECK_FALSE(engine->ResetTractionBatteryProtection());
+}
+
+TEST_CASE("battery traction: motor overload times only the branch and survives a save independently of the pack")
+{
+	auto definition{constantCurrentVehicle()};
+	definition.set("Cntrl", "SCDelay", 0.35).set("Circuit", "ImaxLo", 320);
+	test::vehicle engine{definition, 0.0, "test", 1};
+	connectMotors(engine, 3);
+	setSeriesCurrent(engine, 360);
+	engine->SeriesMotorTractionForce(0.1);
+	auto const entry{savedBattery(engine)};
+	REQUIRE(entry.value("packmotortime", -1.0) == doctest::Approx(0.1));
+	test::vehicle resumed{definition, 0.0, "test", 1};
+	resumed->SnapshotLoad(entry);
+	for (auto *vehicle : {&engine.physics(), &resumed.physics()})
+	{
+		vehicle->SeriesMotorTractionForce(0.07);
+		REQUIRE_FALSE(vehicle->FuseFlag);
+		vehicle->SeriesMotorTractionForce(0.01);
+		CHECK(vehicle->FuseFlag);
+		CHECK_FALSE(vehicle->lineBreaker.IsClosed());
+		CHECK(vehicle->TractionPack()->TripReason() == Trip::none);
+		CHECK(vehicle->TractionPack()->Current() == 0);
+		CHECK(vehicle->Mm() == doctest::Approx((20.0 * 360 * 360 / (360 + 157)) * 0.5));
+		CHECK(570 - vehicle->TractionPack()->Section(0).chargeAh == doctest::Approx(0.0175));
+	}
+}
+
+TEST_CASE("battery traction: the coarse force step matches a hundred normal steps at standstill")
+{
+	test::vehicle coarse{epa42(), 0.0, "test", 1};
+	connectMotors(coarse, 1);
+	coarse.forces(1);
+	test::vehicle fine{epa42(), 0.0, "test", 1};
+	connectMotors(fine, 1);
+	double impulse{};
+	for (int step = 0; step < 100; ++step)
+	{
+		fine.forces(0.01);
+		impulse += fine->Ft() * 0.01;
+	}
+	REQUIRE(impulse > 0);
+	CHECK(coarse->Ft() == doctest::Approx(impulse).epsilon(1e-10));
+	CHECK(coarse->Im == fine->Im);
+	auto const &pack{*coarse->TractionPack()};
+	auto const &other{*fine->TractionPack()};
+	CHECK(pack.Section(0).chargeAh == other.Section(0).chargeAh);
+	CHECK(pack.Section(0).polarizationVoltage == other.Section(0).polarizationVoltage);
+	CHECK(pack.TakeSnapshot().deliveredKwh == other.TakeSnapshot().deliveredKwh);
+}
+
+TEST_CASE("battery traction: rest is accounted for once on every idle path while pause freezes a loaded pack")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	connectMotors(engine, 1);
+	engine.forces(0.1);
+	auto const &pack{*engine->TractionPack()};
+	auto const before{pack.TakeSnapshot()};
+	REQUIRE(before.sections[0].polarizationVoltage > 0);
+	engine.forces(0);
+	CHECK(pack.Current() == before.lastPoint.current);
+	CHECK(pack.Section(0).chargeAh == before.sections[0].chargeAh);
+	CHECK(pack.Section(0).polarizationVoltage == before.sections[0].polarizationVoltage);
+	SUBCASE("coasting") { engine->lineContactors.Open(); }
+	SUBCASE("no installed power") { engine->Power = 0; }
+	SUBCASE("negative power") { engine->Power = -1; }
+	SUBCASE("neutral")
+	{
+		engine->SetMainCtrlPos(0);
+		engine->MainCtrlActualPos = 0;
+		REQUIRE(engine->DirectionBackward());
+		REQUIRE(engine->DirActive == 0);
+	}
+	SUBCASE("asleep")
+	{
+		REQUIRE(engine->CabDeactivisation(true));
+		engine->SetSpeedForTest(0);
+		engine->SetAccS(0);
+		engine->LastSwitchingTime = 10;
+		engine->switch_physics(false);
+	}
+	engine.forces(2);
+	if (engine->CabActive == 0)
+		CHECK_FALSE(engine->PhysicActivation());
+	CHECK(pack.Current() == 0);
+	CHECK(engine->Ft() == 0);
+	CHECK(pack.Section(0).chargeAh == before.sections[0].chargeAh);
+	CHECK(pack.TakeSnapshot().deliveredKwh == before.deliveredKwh);
+	CHECK(pack.Section(0).polarizationVoltage == doctest::Approx(before.sections[0].polarizationVoltage * std::exp(-0.1)).epsilon(1e-10));
+}
+
+TEST_CASE("battery traction: PA, polarization and energy survive a text snapshot and corrupt packs are refused intact")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	connectMotors(engine, 1);
+	engine.forces(0.2);
+	auto const &pack{*engine->TractionPack()};
+	REQUIRE(pack.Section(0).polarizationVoltage > 0);
+	for (auto const mode : {Mode::traction, Mode::isolated, Mode::charging})
+	{
+		if (mode != Mode::traction)
+			REQUIRE(engine->SetTractionBatteryMode(mode));
+		test::vehicle resumed{epa42(), 0.0, "test", 1};
+		resumed->SnapshotLoad(savedBattery(engine));
+		CHECK(resumed->TractionBatteryConnection().mode == mode);
+		CHECK(resumed->lineBreaker.IsClosed() == engine->lineBreaker.IsClosed());
+		CHECK(resumed->TractionPack()->Current() == pack.Current());
+		CHECK(resumed->TractionPack()->TerminalVoltage() == pack.TerminalVoltage());
+		CHECK(resumed->TractionPack()->Section(3).chargeAh == pack.Section(3).chargeAh);
+		CHECK(resumed->TractionPack()->Section(3).polarizationVoltage == pack.Section(3).polarizationVoltage);
+		CHECK(resumed->TractionPack()->TakeSnapshot().deliveredKwh == pack.TakeSnapshot().deliveredKwh);
+	}
+	for (auto const *key : {"tractionpack", "packmode", "packsection", "packsections"})
+	{
+		CAPTURE(key);
+		test::vehicle other{epa42(), 0.0, "test", 1};
+		auto broken{savedBattery(engine)};
+		broken.set(key, 99);
+		snap::take_refusals();
+		other->SnapshotLoad(broken);
+		CHECK_FALSE(snap::take_refusals().empty());
+		CHECK(other->TractionBatteryConnection().mode == Mode::traction);
+		CHECK(other->MainCtrlActualPos == 0);
+		CHECK(other->TractionPack()->Section(3).chargeAh == 760);
+	}
+	test::vehicle wagon{test::definition::load("wagon")};
+	CHECK_FALSE(savedBattery(wagon).has("tractionpack"));
+}
+
+TEST_CASE("battery traction: the section cuts out before the motor fuse and the idle tail is counted once")
+{
+	auto definition{constantCurrentVehicle()};
+	definition.set("Power", "AccuRp", 0.0001).set("Power", "AccuContinuousI", 300).set("Power", "AccuOverloadTime", 0.005);
+	definition.set("Cntrl", "SCDelay", 0.016).set("Circuit", "ImaxLo", 320);
+	test::vehicle engine{definition, 0.0, "test", 1};
+	connectMotors(engine, 3);
+	setSeriesCurrent(engine, 360);
+	engine->SeriesMotorTractionForce(1);
+	auto const &pack{*engine->TractionPack()};
+	CHECK(pack.TripReason() == Trip::overload);
+	CHECK_FALSE(engine->FuseFlag);
+	CHECK_FALSE(engine->lineBreaker.IsClosed());
+	CHECK(savedBattery(engine).value("packmotortime", -1.0) == doctest::Approx(0.005));
+	CHECK(570 - pack.Section(0).chargeAh == doctest::Approx(0.0005).epsilon(1e-8));
+	auto const drop{360 * 0.009 * (1 - std::exp(-0.005 / 20)) * std::exp(-0.995 / 20)};
+	CHECK(pack.Section(0).polarizationVoltage == doctest::Approx(drop).epsilon(1e-10));
+}
+
+TEST_CASE("battery traction: an overload expiring on a step boundary opens the breaker in that step")
+{
+	for (bool const motor : {true, false})
+	{
+		CAPTURE(motor);
+		auto definition{constantCurrentVehicle()};
+		definition.set("Cntrl", "SCDelay", 0.2).set("Circuit", "ImaxLo", motor ? 320 : 540);
+		definition.set("Power", "AccuContinuousI", motor ? 800 : 300).set("Power", "AccuOverloadTime", 0.1);
+		test::vehicle engine{definition, 0.0, "test", 1};
+		connectMotors(engine, 3);
+		setSeriesCurrent(engine, 360);
+		for (int step = 0; step < 10; ++step)
+		{
+			REQUIRE(engine->lineBreaker.IsClosed());
+			engine->SeriesMotorTractionForce(0.01);
+		}
+		CHECK_FALSE(engine->lineBreaker.IsClosed());
+		CHECK(engine->FuseFlag == motor);
+		CHECK(engine->TractionPack()->TripReason() == (motor ? Trip::none : Trip::overload));
+		CHECK(engine->Im == 0);
+		CHECK(engine->Ft() > 0);
+		engine->SetMainCtrlPos(0);
+		CHECK_FALSE(engine->FuseOn(range_t::local));
+		engine->MainCtrlActualPos = 0;
+		CHECK(engine->FuseOn(range_t::local));
+		CHECK_FALSE(engine->FuseFlag);
+		CHECK(engine->TractionPack()->TripReason() == Trip::none);
+		CHECK_FALSE(engine->lineBreaker.IsClosed());
+	}
 }

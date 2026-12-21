@@ -417,7 +417,12 @@ void LeadAcidBattery::checkSection(std::size_t const index, Result &result) cons
 	if (!safe(result.appliedTime))
 		stop(safeBound(result.appliedTime, safe), Trip::lowVoltage);
 	if (aboveLimit(current, config.continuousCurrent))
-		stop(std::max(0.0, config.overloadDelay - section.overloadTime), Trip::overload);
+	{
+		// Repeated 10 ms steps can end a few ulps short of the relay setting.
+		auto const remaining{std::max(0.0, config.overloadDelay - section.overloadTime)};
+		if (remaining <= result.appliedTime + 1e-12 * config.overloadDelay)
+			stop(std::min(remaining, result.appliedTime), Trip::overload);
+	}
 }
 
 bool LeadAcidBattery::Evaluate(Input const &input, Result &result) const
@@ -455,7 +460,10 @@ bool LeadAcidBattery::Update(Input const &input, Result &result)
 	state.deliveredKwh += std::max(0.0, energy);
 	state.receivedKwh += std::max(0.0, -energy);
 	if (result.trip != Trip::none)
+	{
 		state.trip = result.trip;
+		state.limitingSection = result.limitingSection;
+	}
 	if (result.limitingSection || input.current == 0)
 		readIdle(input.connection, state.lastPoint);
 	else
@@ -463,9 +471,15 @@ bool LeadAcidBattery::Update(Input const &input, Result &result)
 	return true;
 }
 
+void LeadAcidBattery::OpenCircuit(Connection const connection)
+{
+	readIdle(ValidConnection(connection) ? connection : Connection{}, state.lastPoint);
+}
+
 void LeadAcidBattery::TripCircuit()
 {
 	state.trip = Trip::invalidCircuit;
+	state.limitingSection.reset();
 	readIdle({}, state.lastPoint);
 }
 
@@ -479,6 +493,7 @@ bool LeadAcidBattery::ResetProtection()
 			return false;
 	}
 	state.trip = Trip::none;
+	state.limitingSection.reset();
 	for (auto &section : state.sections)
 		section.overloadTime = 0;
 	return true;
@@ -488,6 +503,7 @@ bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const count{state.sections.size()};
 	if (count == 0 || snapshot.sections.size() != count || snapshot.lastPoint.sections.size() != count
+	    || (snapshot.limitingSection && (*snapshot.limitingSection >= count || snapshot.trip == Trip::none || snapshot.trip == Trip::invalidCircuit))
 	    || !validPoint(snapshot.lastPoint) || !std::isfinite(snapshot.deliveredKwh) || snapshot.deliveredKwh < 0
 	    || !std::isfinite(snapshot.receivedKwh) || snapshot.receivedKwh < 0)
 		return false;

@@ -565,6 +565,8 @@ bool physics::Vehicle::DynamicBrakeSwitch(bool Switch)
 // *************************************************************************************************
 double physics::Vehicle::TractionForce(double dt)
 {
+	if (tractionBattery && (!std::isfinite(dt) || dt <= 0))
+		return 0;
 	ft = 0;
 	double dtrans{0.0};
 	double dmoment{0.0};
@@ -731,39 +733,64 @@ std::optional<double> physics::Vehicle::BatteryMotorCurrent(StoragePort::Source 
 	return std::nullopt;
 }
 
-// Only the selected point advances the battery. Return the time the motors actually drew current.
-double physics::Vehicle::updateBatteryTraction(double const dt)
+// Time with the motors disconnected still relaxes polarization and clears overload timers.
+void physics::Vehicle::restTractionBattery(double const dt)
 {
 	Im = 0;
 	Itot = 0;
 	EnginePower = 0;
 	motorMoment = 0;
+	Mw = 0;
+	Fw = 0;
+	ft = 0;
+	FTrain = 0;
 	ResistorsFlag = false;
 	batteryLoadPosition = -1;
-	auto const connection{TractionBatteryConnection()};
-	auto const direction{motorDirection(*this)};
-	// Reuse the vectors. Update overwrites the source only after the segment search is complete.
-	thread_local StoragePort::Result sample;
-	if (!batteryMotorsConnected(*this))
-	{
-		if (!tractionBattery->Update({connection, 0, dt}, sample))
-		{
-			tractionBattery->TripCircuit();
-			CheckTractionBatteryRelays();
-		}
-		EngineVoltage = direction * MainCircuitVoltage();
-		return 0;
-	}
-
-	auto const motor{tractionBattery->Describe(connection, sample.source) ? BatteryMotorCurrent(sample.source) : std::nullopt};
-	auto const &row{RList[MainCtrlActualPos]};
-	if (!motor || !tractionBattery->Update({connection, direction * row.Bn * motor.value(), dt}, sample))
+	if (!FuseFlag && tractionBattery->TripReason() == StoragePort::Trip::none)
+		Vhyp = 0;
+	thread_local StoragePort::Result idle;
+	if (dt > 0 && !tractionBattery->Update({TractionBatteryConnection(), 0, dt}, idle))
 	{
 		tractionBattery->TripCircuit();
 		CheckTractionBatteryRelays();
+	}
+	EngineVoltage = motorDirection(*this) * MainCircuitVoltage();
+}
+
+// Return the time accounted for by Update, including its idle part after a section trip.
+// The motor relay measures branch current, not the current through a section or the whole pack.
+double physics::Vehicle::batteryMotorStep(double const dt, StoragePort::Result &sample)
+{
+	auto const connection{TractionBatteryConnection()};
+	auto const motor{tractionBattery->Describe(connection, sample.source) ? BatteryMotorCurrent(sample.source) : std::nullopt};
+	if (!motor)
+	{
+		tractionBattery->TripCircuit();
 		return 0;
 	}
-
+	auto const &row{RList[MainCtrlActualPos]};
+	auto const direction{motorDirection(*this)};
+	StoragePort::Input input{connection, direction * row.Bn * motor.value(), dt};
+	auto const overload{std::abs(*motor) > Imax};
+	auto const untilFuse{std::max(0.0, CtrlDelay / 2 - Vhyp)};
+	auto const fuseDue{overload && untilFuse <= dt + 1e-12 * CtrlDelay};
+	// A section may cut off first, including an instantaneous trip at the same time as the fuse.
+	if (fuseDue)
+	{
+		if (!tractionBattery->Evaluate(input, sample))
+		{
+			tractionBattery->TripCircuit();
+			return 0;
+		}
+		if (sample.trip == StoragePort::Trip::none || sample.appliedTime > untilFuse)
+			input.dt = std::min(dt, untilFuse);
+	}
+	if (!tractionBattery->Update(input, sample))
+	{
+		tractionBattery->TripCircuit();
+		return 0;
+	}
+	Vhyp = overload ? Vhyp + sample.appliedTime : 0;
 	if (sample.appliedTime > 0)
 	{
 		batteryLoadPosition = MainCtrlActualPos;
@@ -772,22 +799,60 @@ double physics::Vehicle::updateBatteryTraction(double const dt)
 		Itot = row.Bn * Im;
 		EngineVoltage = direction * sample.point.voltage;
 		EnginePower = sample.point.voltage * sample.point.current / 1000.0;
-		motorMoment = Momentum(Im) * (sample.appliedTime / dt);
-		MotorFailuresCheck(enrot);
 	}
-	if (sample.trip != StoragePort::Trip::none)
+	if (fuseDue && sample.trip == StoragePort::Trip::none)
+		FuseOff();
+	return input.dt;
+}
+
+void physics::Vehicle::updateBatteryTraction(double const dt)
+{
+	if (!batteryMotorsConnected(*this))
+	{
+		restTractionBattery(dt);
+		return;
+	}
+
+	// The coarse physics step holds speed and contactors fixed. Refresh EMF and current
+	// at the normal 10 ms rate, and give the wheels the time average of the motor torque.
+	// Bound the work even for an implausibly long frame. The intervals still cover the whole dt.
+	constexpr double maxSteps{10000.0};
+	auto const steps{static_cast<int>(std::clamp(std::ceil(dt / 0.01), 1.0, maxSteps))};
+	auto const interval{dt / steps};
+	double impulse{};
+	double remaining{};
+	thread_local StoragePort::Result sample;
+	Im = 0;
+	for (int step = 0; step < steps; ++step)
+	{
+		auto const accounted{batteryMotorStep(interval, sample)};
+		if (accounted > 0 && sample.appliedTime > 0)
+			impulse += Momentum(Im) * sample.appliedTime;
+		if (FuseFlag || tractionBattery->TripReason() != StoragePort::Trip::none)
+		{
+			remaining = (steps - step - 1) * interval + (interval - accounted);
+			break;
+		}
+	}
+	// The random damage checks run once per physics step, even if a relay cut it short.
+	if (Im != 0)
+		MotorFailuresCheck(enrot);
+	if (FuseFlag)
+		MainSwitch(false, range_t::local);
+	if (tractionBattery->TripReason() != StoragePort::Trip::none)
 		CheckTractionBatteryRelays();
-	return sample.appliedTime;
+	if (remaining > 0)
+		restTractionBattery(remaining);
+	motorMoment = impulse / dt;
 }
 
 void physics::Vehicle::SeriesMotorTractionForce(double const dt)
 {
-	auto poweredTime{dt};
 	if (tractionBattery)
 	{
 		if (dt <= 0 || !std::isfinite(dt))
 			return;
-		poweredTime = updateBatteryTraction(dt);
+		updateBatteryTraction(dt);
 	}
 	else
 	{
@@ -811,17 +876,14 @@ void physics::Vehicle::SeriesMotorTractionForce(double const dt)
 
 		if (trainType == train_type::et22 && delayCtrlFlag) // szarpanie przy zmianie układu w byku
 			motorMoment = motorMoment * RList[MainCtrlActualPos].Bn / (RList[MainCtrlActualPos].Bn + 1); // zrobione w momencie, żeby nie dawac elektryki w przeliczaniu sił
-	}
 
-	if (abs(Im) > Imax)
-		Vhyp += poweredTime; // zwieksz czas oddzialywania na PN
-	else
-		Vhyp = 0;
-	if (Vhyp > CtrlDelay / 2) // jesli czas oddzialywania przekroczony
-		FuseOff(); // wywalanie bezpiecznika z powodu przetezenia silnikow
+		if (abs(Im) > Imax)
+			Vhyp += dt; // zwieksz czas oddzialywania na PN
+		else
+			Vhyp = 0;
+		if (Vhyp > CtrlDelay / 2) // jesli czas oddzialywania przekroczony
+			FuseOff(); // wywalanie bezpiecznika z powodu przetezenia silnikow
 
-	if (!tractionBattery)
-	{
 		if ((brakes.electrodynamic.type == dbrake_automatic || brakes.electrodynamic.type == dbrake_switch) && brakes.electrodynamic.on)
 			Itot = Im * 2; // 2x2 silniki w EP09
 		else if (trainType == train_type::emu && imin == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
@@ -1588,6 +1650,9 @@ bool physics::Vehicle::RelayReset(int const Relays, range_t const Notify)
 	auto const lowvoltagepower{lowVoltage.Is24vAvailable() || lowVoltage.Is110vAvailable()};
 	bool reset{false};
 
+	if (tractionBattery && TestFlag(Relays, relay_t::tractionnmotoroverload))
+		reset |= ResetTractionBatteryProtection();
+
 	if (TestFlag(Relays, relay_t::maincircuitground) && (EngineType == TEngineType::ElectricSeriesMotor || EngineType == TEngineType::DieselElectric) &&
 		    (protection.config.groundStart == start_t::manual || protection.config.groundStart == start_t::manualwithautofallback) && IsMainCtrlNoPowerPos() && scndCtrlPos == 0 && DirActive != 0 &&
 		    false == equipmentFaults.HasAll(EquipmentFault::differentialRelay))
@@ -1596,13 +1661,16 @@ bool physics::Vehicle::RelayReset(int const Relays, range_t const Notify)
 		reset |= protection.ResetGround(lowvoltagepower);
 	}
 
-	if (TestFlag(Relays, relay_t::tractionnmotoroverload) && (EngineType == TEngineType::ElectricSeriesMotor || EngineType == TEngineType::DieselElectric) && IsMainCtrlNoPowerPos() && scndCtrlPos == 0 && DirActive != 0 &&
+	auto const motorResetAllowed{!tractionBattery || (MainCtrlPos() == 0 && MainCtrlActualPos == 0 && !lineBreaker.IsClosed())};
+	if (motorResetAllowed && TestFlag(Relays, relay_t::tractionnmotoroverload) && (EngineType == TEngineType::ElectricSeriesMotor || EngineType == TEngineType::DieselElectric) && IsMainCtrlNoPowerPos() && scndCtrlPos == 0 && DirActive != 0 &&
 		    false == equipmentFaults.HasAll(EquipmentFault::differentialRelay))
 	{
 		// NOTE: false means the relay is operational
 		// TODO: cleanup, flip the FuseFlag code to match other relays
 		// TODO: check whether the power is required, TBD, TODO: make it configurable?
 		reset |= FuseFlag && lowvoltagepower;
+		if (tractionBattery && FuseFlag && lowvoltagepower)
+			Vhyp = 0;
 		FuseFlag &= !lowvoltagepower;
 	}
 

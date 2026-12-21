@@ -236,6 +236,17 @@ bool physics::Vehicle::SetTractionBatteryMode(StoragePort::Mode const mode)
 	if (!tractionBattery || mode == tractionBatteryMode)
 		return false;
 	tractionBatteryMode = mode;
+	tractionBattery->OpenCircuit(TractionBatteryConnection());
+	CheckTractionBatteryRelays();
+	return true;
+}
+
+bool physics::Vehicle::ResetTractionBatteryProtection()
+{
+	if (!tractionBattery || tractionBattery->TripReason() == StoragePort::Trip::none || lineBreaker.IsClosed() ||
+	    MainCtrlPos() != 0 || MainCtrlActualPos != 0 || !lowVoltage.IsAvailable() || !tractionBattery->ResetProtection())
+		return false;
+	Vhyp = 0;
 	CheckTractionBatteryRelays();
 	return true;
 }
@@ -1037,7 +1048,9 @@ void physics::Vehicle::MainSwitch_(bool const State)
 			if (tractionBattery)
 			{
 				lineContactors.Open();
+				tractionBattery->OpenCircuit(TractionBatteryConnection());
 				batteryLoadPosition = -1;
+				ResistorsFlag = false;
 				EngineVoltage = 0;
 				Im = 0;
 				Itot = 0;
@@ -1089,6 +1102,9 @@ power_coupling const *ConnectedPowerCoupling(TCoupling const &Coupler, CouplingS
 bool physics::Vehicle::MainSwitchCheck() const
 {
 	using enum TEngineType;
+
+	if (tractionBattery && FuseFlag)
+		return false;
 
 	// prevent the switch from working if there's no power
 	// TODO: consider whether it makes sense for diesel engines and such

@@ -243,6 +243,8 @@ kinematicVehicle( TDynamicObject const *Vehicle ) {
     return Vehicle->bEnabled
         && Vehicle->MyTrack != nullptr
         && false == Vehicle->MechInside
+        // The kinematic tick skips the traction circuit and cannot account for the pack's charge.
+        && physics.TractionPack() == nullptr
         && ( physics.CategoryFlag & 1 ) != 0
         && false == physics.OffTrack.active()
         && false == physics.DamageFlag.HasAll( VehicleDamage::derailed )

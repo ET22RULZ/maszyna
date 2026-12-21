@@ -504,6 +504,8 @@ struct physics::Vehicle::snapshot_members
 	{
 		if (Key == "mainctrl")
 			return {0, std::clamp(V.MainCtrlPosNo, 0, ResArraySize)};
+		if (Key == "mainctrlactual" && V.tractionBattery)
+			return {0, V.RlistSize};
 		if (Key == "mainctrlactual")
 			return {0, std::clamp(std::max(V.MainCtrlPosNo, V.RlistSize), 0, ResArraySize - 1)};
 		if (Key == "scndctrl" || Key == "scndctrlactual")
@@ -523,6 +525,92 @@ struct physics::Vehicle::snapshot_members
 		if (Key == "dimmer")
 			return {0, std::max(static_cast<int>(V.dimPositions.size()) - 1, 0)};
 		return {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()};
+	}
+
+	// One row per physical section, independent of the current grouping of the strings.
+	static constexpr std::size_t sectionWidth{7};
+
+	static void captureTractionBattery(snap::record &entry, Vehicle const &vehicle)
+	{
+		if (!vehicle.tractionBattery)
+			return;
+		auto const state{vehicle.tractionBattery->TakeSnapshot()};
+		entry.set("tractionpack", vehicle.tractionBattery->SectionCount());
+		entry.set("packmode", static_cast<int>(vehicle.tractionBatteryMode));
+		entry.set("packposition", vehicle.batteryLoadPosition);
+		entry.set("packmotorlimit", vehicle.Imax);
+		entry.set("packmotortime", vehicle.Vhyp);
+		entry.set("packtrip", static_cast<int>(state.trip));
+		entry.set("packsection", state.limitingSection ? static_cast<int>(*state.limitingSection) + 1 : 0);
+		entry.set("packdelivered", state.deliveredKwh);
+		entry.set("packreceived", state.receivedKwh);
+		entry.set("packvoltage", state.lastPoint.voltage);
+		entry.set("packcurrent", state.lastPoint.current);
+		std::vector<double> values;
+		values.reserve(sectionWidth * state.sections.size());
+		for (std::size_t i = 0; i < state.sections.size(); ++i)
+		{
+			auto const &section{state.sections[i]};
+			auto const &reading{state.lastPoint.sections[i]};
+			values.insert(values.end(), {section.chargeAh, section.polarizationVoltage, section.temperatureC, section.overloadTime,
+			                             reading.openCircuitVoltage, reading.terminalVoltage, reading.current});
+		}
+		entry.set("packsections", snap::numbers_text(values));
+	}
+
+	static bool readPackSections(snap::record const &entry, TractionBattery::Snapshot &state)
+	{
+		auto const text{entry.text("packsections")};
+		auto const expected{sectionWidth * state.sections.size()};
+		// text_numbers skips malformed fields. Check the original field count too.
+		if (static_cast<std::size_t>(std::ranges::count(text, ',')) + 1 != expected)
+			return false;
+		auto const values{snap::text_numbers(text)};
+		if (values.size() != expected)
+			return false;
+		for (std::size_t i = 0; i < state.sections.size(); ++i)
+		{
+			auto const offset{i * sectionWidth};
+			state.sections[i] = {values[offset], values[offset + 1], values[offset + 2], values[offset + 3]};
+			state.lastPoint.sections[i] = {values[offset + 4], values[offset + 5], values[offset + 6]};
+		}
+		return true;
+	}
+
+	// Validate the whole pack before changing the vehicle. The existing position and relay
+	// keys carry the camshaft, the direction, the breaker and the line contactors.
+	static bool applyTractionBattery(Vehicle &vehicle, snap::record const &entry)
+	{
+		if (!entry.has("tractionpack"))
+			return !entry.has("packsections");
+		if (!vehicle.tractionBattery)
+			return false;
+		auto &pack{*vehicle.tractionBattery};
+		if (entry.value("tractionpack", 0) != pack.SectionCount())
+			return false;
+		int mode{}, position{}, trip{}, section{}, limit{};
+		double timer{};
+		auto state{pack.TakeSnapshot()};
+		if (!entry.get("packmode", mode, 0, static_cast<int>(StoragePort::Mode::charging)) ||
+		    !entry.get("packposition", position, -1, vehicle.RlistSize) ||
+		    !entry.get("packmotorlimit", limit, 0, std::numeric_limits<int>::max()) ||
+		    !entry.get("packmotortime", timer) || !std::isfinite(timer) || timer < 0 ||
+		    !entry.get("packtrip", trip, 0, static_cast<int>(StoragePort::Trip::invalidCircuit)) ||
+		    !entry.get("packsection", section, 0, pack.SectionCount()))
+			return false;
+		state.trip = static_cast<StoragePort::Trip>(trip);
+		state.limitingSection.reset();
+		if (section > 0)
+			state.limitingSection = static_cast<std::size_t>(section - 1);
+		if (!entry.get("packdelivered", state.deliveredKwh) || !entry.get("packreceived", state.receivedKwh) ||
+		    !entry.get("packvoltage", state.lastPoint.voltage) || !entry.get("packcurrent", state.lastPoint.current) ||
+		    !readPackSections(entry, state) || !pack.RestoreSnapshot(state))
+			return false;
+		vehicle.tractionBatteryMode = static_cast<StoragePort::Mode>(mode);
+		vehicle.batteryLoadPosition = position;
+		vehicle.Imax = limit;
+		vehicle.Vhyp = timer;
+		return true;
 	}
 
 	// the electric circuits of the vehicle, and what it gives and takes through its power couplings: each step starts
@@ -1337,6 +1425,7 @@ void physics::Vehicle::SnapshotSave(simulation::snapshot::record &Entry) const
 	members::air(*this, parts, save);
 	members::capture_brake(Entry, *this);
 	members::capture_power(Entry, *this);
+	members::captureTractionBattery(Entry, *this);
 	members::capture_dieselelectric(Entry, *this);
 	members::capture_running(Entry, *this);
 	members::capture_couplers(Entry, *this);
@@ -1347,6 +1436,11 @@ void physics::Vehicle::SnapshotSave(simulation::snapshot::record &Entry) const
 void physics::Vehicle::SnapshotLoad(simulation::snapshot::record const &Entry)
 {
 	using members = snapshot_members;
+	if (!members::applyTractionBattery(*this, Entry))
+	{
+		Entry.refuse("tractionpack", "invalid battery state or incompatible section count");
+		return;
+	}
 	members::apply_load(*this, Entry);
 	// the parts as they are; what the entry has goes over it, and they get it back before the brake, which reads the pipes
 	auto parts{members::take(*this)};

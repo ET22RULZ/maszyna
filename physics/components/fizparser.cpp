@@ -1004,6 +1004,8 @@ struct physics::Vehicle::BatteryInput
 			return false;
 		vehicle.tractionBattery.emplace(std::move(pack));
 		vehicle.tractionBatteryMode = StoragePort::Mode::traction;
+		vehicle.batteryLoadPosition = -1;
+		vehicle.Vhyp = 0;
 		return true;
 	}
 };

@@ -67,6 +67,7 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 		double deliveredKwh{};
 		double receivedKwh{};
 		Point lastPoint;
+		std::optional<std::size_t> limitingSection; // zero-based physical section, latched until reset
 	};
 
 	[[nodiscard]] bool Initialize(double initialSoc);
@@ -83,11 +84,13 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	[[nodiscard]] double TerminalVoltage() const { return state.lastPoint.voltage; }
 	[[nodiscard]] double Current() const { return state.lastPoint.current; }
 	[[nodiscard]] Trip TripReason() const { return state.trip; }
+	[[nodiscard]] std::optional<std::size_t> LimitingSection() const { return state.limitingSection; }
 	[[nodiscard]] bool CanSupply(Connection connection) const;
 
 	// False means a rejected input or circuit, without advancing time. A protection trip is a valid result.
 	[[nodiscard]] bool Evaluate(Input const &input, Result &result) const;
 	[[nodiscard]] bool Update(Input const &input, Result &result);
+	void OpenCircuit(Connection connection); // drop the load immediately, without advancing time
 	void TripCircuit();
 	[[nodiscard]] bool ResetProtection();
 

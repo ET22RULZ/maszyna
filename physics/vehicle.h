@@ -699,6 +699,7 @@ class Vehicle
 	StoragePort::Connection TractionBatteryConnection() const;
 	bool SetTractionBatteryMode(StoragePort::Mode mode);
 	bool CheckTractionBatteryRelays();
+	bool ResetTractionBatteryProtection();
 	TrainHeating trainHeating;
 	LineBreaker lineBreaker; // the main circuit (physics/components/maincircuit.h)
 	LineContactors lineContactors;
@@ -2016,7 +2017,9 @@ class Vehicle
 	std::optional<TractionBattery> tractionBattery;
 	StoragePort::Mode tractionBatteryMode{StoragePort::Mode::isolated};
 	int batteryLoadPosition{-1};
-	double updateBatteryTraction(double dt);
+	void restTractionBattery(double dt);
+	void updateBatteryTraction(double dt);
+	double batteryMotorStep(double dt, StoragePort::Result &sample);
 	// what a governor with steps of the fill goes by (DieselElectricGovernedRevolutions())
 	int dieselGovernorPosition() const;
 	// the engine held at the revolutions of no power whatever the controller says
