@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <limits>
 
 namespace
@@ -10,6 +11,30 @@ namespace
 using Battery = physics::TractionBattery;
 using Mode = Battery::Mode;
 using doctest::Approx;
+
+using Role = physics::StorageRole;
+using Technology = physics::StorageTechnology;
+
+static_assert(physics::SupportedStorage<Technology::leadAcid>);
+static_assert(!physics::SupportedStorage<Technology::nickelCadmium>);
+static_assert(!physics::SupportedStorage<Technology::lithiumIon>);
+static_assert(!physics::SupportedStorage<Technology::lithiumTitanate>);
+static_assert(!physics::SupportedStorage<Technology::supercapacitor>);
+static_assert(Battery::role == Role::traction && Battery::technology == Technology::leadAcid);
+static_assert(physics::AuxiliaryBattery::role == Role::auxiliary);
+static_assert(physics::StarterBattery::role == Role::starter);
+static_assert(Mode::traction == Mode::discharge);
+
+template <class Destination, class Source>
+concept CanRestore = requires(Destination &destination, Source const &source)
+{
+	{ destination.RestoreSnapshot(source.TakeSnapshot()) } -> std::same_as<bool>;
+};
+
+static_assert(CanRestore<Battery, Battery>);
+static_assert(!CanRestore<Battery, physics::AuxiliaryBattery>);
+static_assert(!CanRestore<physics::AuxiliaryBattery, physics::StarterBattery>);
+static_assert(!CanRestore<physics::StarterBattery, Battery>);
 
 // Artificial section: 180 V open circuit, 20 milliohms in series and a 10 milliohm polarization resistance.
 Battery definition(int const count)
@@ -333,4 +358,62 @@ TEST_CASE("traction battery: roundoff at the current limit does not trip the con
 	CHECK(trial.appliedTime == 1);
 	REQUIRE(battery.Evaluate({traction(1), limit + 0.001, 1}, trial));
 	CHECK(trial.trip == Battery::Trip::overcurrent);
+}
+
+TEST_CASE("energy storage: loads and protection belong to one role even with identical pack definitions")
+{
+	auto mainPack{definition(1)};
+	physics::AuxiliaryBattery auxiliary;
+	physics::StarterBattery starter;
+	auxiliary.config = mainPack.config;
+	starter.config = mainPack.config;
+	REQUIRE(mainPack.Initialize(0.75));
+	REQUIRE(auxiliary.Initialize(0.5));
+	REQUIRE(starter.Initialize(1));
+
+	physics::StoragePort::Connection const load{Mode::discharge, 1};
+	physics::StoragePort::Result step;
+	REQUIRE(auxiliary.Update({load, 100, 36}, step));
+	CHECK(auxiliary.Section(0).chargeAh == Approx(379));
+	CHECK(auxiliary.Section(0).polarizationVoltage > 0);
+	CHECK(mainPack.Section(0).polarizationVoltage == 0);
+	CHECK(starter.Section(0).polarizationVoltage == 0);
+
+	REQUIRE(starter.Update({load, 1300, 1}, step));
+	CHECK(starter.TripReason() == Battery::Trip::overcurrent);
+	CHECK_FALSE(starter.CanSupply(load));
+	CHECK(auxiliary.CanSupply(load));
+	CHECK(mainPack.CanSupply(load));
+	CHECK(mainPack.StateOfCharge() == Approx(0.75));
+	CHECK(mainPack.TakeSnapshot().deliveredKwh == 0);
+	CHECK(starter.StateOfCharge() == 1);
+	CHECK(auxiliary.TakeSnapshot().deliveredKwh > 0);
+}
+
+TEST_CASE("energy storage: one port serves a fixed auxiliary pack and a switchable traction pack")
+{
+	auto mainPack{definition(4)};
+	physics::AuxiliaryBattery auxiliary;
+	auxiliary.config = definition(1).config;
+	auxiliary.config.cellsPerSection = 12;
+	REQUIRE(mainPack.Initialize(1));
+	REQUIRE(auxiliary.Initialize(0.5));
+
+	physics::StoragePort::Source source;
+	physics::StoragePort::Connection const load{Mode::discharge, 1};
+	REQUIRE(auxiliary.Describe(load, source));
+	CHECK(source.noLoadVoltage == Approx(24));
+	CHECK_FALSE(auxiliary.ValidConnection(traction(4)));
+	REQUIRE(mainPack.Describe(traction(4), source));
+	CHECK(source.noLoadVoltage == Approx(720));
+	REQUIRE(mainPack.Describe(load, source));
+	CHECK(source.noLoadVoltage == Approx(180));
+
+	auto const saved{auxiliary.TakeSnapshot()};
+	physics::StoragePort::Result step;
+	REQUIRE(auxiliary.Update({{Mode::charging, 1}, -100, 36}, step));
+	CHECK(auxiliary.Section(0).chargeAh == Approx(380.9));
+	REQUIRE(auxiliary.RestoreSnapshot(saved));
+	CHECK(auxiliary.StateOfCharge() == Approx(0.5));
+	CHECK(mainPack.StateOfCharge() == 1);
 }

@@ -7,7 +7,7 @@ obtain one at
 http://mozilla.org/MPL/2.0/.
 */
 
-#include "physics/components/tractionbattery.h"
+#include "physics/components/leadacidbattery.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +19,7 @@ namespace physics
 {
 namespace
 {
-using Battery = TractionBattery;
+using Battery = LeadAcidBattery;
 
 bool validCurve(std::vector<Battery::OcvPoint> const &curve)
 {
@@ -132,7 +132,7 @@ bool validPoint(Battery::Point const &point)
 }
 } // namespace
 
-bool TractionBattery::Initialize(double const initialSoc)
+bool LeadAcidBattery::Initialize(double const initialSoc)
 {
 	if (!validDefinition(config) || !std::isfinite(initialSoc) || initialSoc < 0 || initialSoc > 1)
 		return false;
@@ -144,12 +144,12 @@ bool TractionBattery::Initialize(double const initialSoc)
 	return true;
 }
 
-int TractionBattery::SectionCount() const
+int LeadAcidBattery::SectionCount() const
 {
 	return static_cast<int>(state.sections.size());
 }
 
-bool TractionBattery::ValidConnection(Connection const connection) const
+bool LeadAcidBattery::ValidConnection(Connection const connection) const
 {
 	auto const count{SectionCount()};
 	if (count <= 0 || count != config.sectionCount)
@@ -158,20 +158,20 @@ bool TractionBattery::ValidConnection(Connection const connection) const
 	switch (connection.mode)
 	{
 	case Mode::isolated: return series == 0;
-	case Mode::traction: return series > 0 && count % series == 0;
+	case Mode::discharge: return series > 0 && count % series == 0;
 	case Mode::charging: return series == count;
 	default: return false;
 	}
 }
 
-int TractionBattery::ParallelStrings(Connection const connection) const
+int LeadAcidBattery::ParallelStrings(Connection const connection) const
 {
 	if (!ValidConnection(connection) || connection.mode == Mode::isolated)
 		return 0;
 	return SectionCount() / connection.sectionsInSeries;
 }
 
-double TractionBattery::cellOcv(double const soc) const
+double LeadAcidBattery::cellOcv(double const soc) const
 {
 	auto const &curve{config.ocv};
 	auto const upper{std::ranges::lower_bound(curve, soc, {}, &OcvPoint::soc)};
@@ -183,12 +183,12 @@ double TractionBattery::cellOcv(double const soc) const
 	return std::lerp(lower.cellVoltage, upper->cellVoltage, (soc - lower.soc) / (upper->soc - lower.soc));
 }
 
-double TractionBattery::emf(SectionState const &section) const
+double LeadAcidBattery::emf(SectionState const &section) const
 {
 	return config.cellsPerSection * cellOcv(section.chargeAh / config.capacityAh) - section.polarizationVoltage;
 }
 
-double TractionBattery::stringEmf(int const first, int const count) const
+double LeadAcidBattery::stringEmf(int const first, int const count) const
 {
 	double voltage{};
 	for (int i = first; i < first + count; ++i)
@@ -196,7 +196,7 @@ double TractionBattery::stringEmf(int const first, int const count) const
 	return voltage;
 }
 
-double TractionBattery::StateOfCharge() const
+double LeadAcidBattery::StateOfCharge() const
 {
 	if (state.sections.empty())
 		return 0;
@@ -206,7 +206,7 @@ double TractionBattery::StateOfCharge() const
 	return charge / (config.capacityAh * SectionCount());
 }
 
-double TractionBattery::availableAh(Connection const connection, double const reserve) const
+double LeadAcidBattery::availableAh(Connection const connection, double const reserve) const
 {
 	auto const parallel{ParallelStrings(connection)};
 	auto const series{connection.sectionsInSeries};
@@ -221,17 +221,17 @@ double TractionBattery::availableAh(Connection const connection, double const re
 	return available;
 }
 
-double TractionBattery::RemainingCapacityAh(Connection const connection) const
+double LeadAcidBattery::RemainingCapacityAh(Connection const connection) const
 {
 	return availableAh(connection, 0);
 }
 
-double TractionBattery::UsableCapacityAh(Connection const connection) const
+double LeadAcidBattery::UsableCapacityAh(Connection const connection) const
 {
 	return availableAh(connection, config.minSoc * config.capacityAh);
 }
 
-bool TractionBattery::Describe(Connection const connection, Source &source) const
+bool LeadAcidBattery::Describe(Connection const connection, Source &source) const
 {
 	source.segments.clear();
 	source.noLoadVoltage = 0;
@@ -261,7 +261,7 @@ bool TractionBattery::Describe(Connection const connection, Source &source) cons
 	return true;
 }
 
-void TractionBattery::readIdle(Connection const connection, Point &point) const
+void LeadAcidBattery::readIdle(Connection const connection, Point &point) const
 {
 	point.current = 0;
 	point.voltage = 0;
@@ -284,7 +284,7 @@ void TractionBattery::readIdle(Connection const connection, Point &point) const
 	}
 }
 
-bool TractionBattery::resolvePoint(Input const &input, Result &result) const
+bool LeadAcidBattery::resolvePoint(Input const &input, Result &result) const
 {
 	auto &point{result.point};
 	auto const connection{input.connection};
@@ -326,7 +326,7 @@ bool TractionBattery::resolvePoint(Input const &input, Result &result) const
 
 // At constant current, charge and polarization each vary monotonically during a step. Taking the
 // worst value of each gives a conservative bound even if they move in opposite directions.
-double TractionBattery::voltageMargin(SectionState const &section, double const current, double const dt, bool const charging) const
+double LeadAcidBattery::voltageMargin(SectionState const &section, double const current, double const dt, bool const charging) const
 {
 	auto const soc{(section.chargeAh + chargeRate(config, current) * dt) / config.capacityAh};
 	auto const end{polarization(config, section.polarizationVoltage, current, dt)};
@@ -335,7 +335,7 @@ double TractionBattery::voltageMargin(SectionState const &section, double const 
 	return charging ? config.maxCellVoltage - volts : volts - config.minCellVoltage;
 }
 
-double TractionBattery::sectionLimit(SectionState const &section, double const dt, bool const charging) const
+double LeadAcidBattery::sectionLimit(SectionState const &section, double const dt, bool const charging) const
 {
 	auto const room{charging ? config.maxSoc * config.capacityAh - section.chargeAh
 	                         : section.chargeAh - config.minSoc * config.capacityAh};
@@ -352,7 +352,7 @@ double TractionBattery::sectionLimit(SectionState const &section, double const d
 	});
 }
 
-TractionBattery::Limits TractionBattery::CurrentLimits(Connection const connection, double const dt) const
+LeadAcidBattery::Limits LeadAcidBattery::CurrentLimits(Connection const connection, double const dt) const
 {
 	if (!ValidConnection(connection) || connection.mode == Mode::isolated || dt < 0 || !std::isfinite(dt)
 	    || state.trip == Trip::invalidCircuit)
@@ -384,12 +384,12 @@ TractionBattery::Limits TractionBattery::CurrentLimits(Connection const connecti
 	return {total, 0};
 }
 
-bool TractionBattery::CanSupply(Connection const connection) const
+bool LeadAcidBattery::CanSupply(Connection const connection) const
 {
-	return connection.mode == Mode::traction && CurrentLimits(connection, 0).discharge > 0;
+	return connection.mode == Mode::discharge && CurrentLimits(connection, 0).discharge > 0;
 }
 
-void TractionBattery::checkSection(std::size_t const index, Result &result) const
+void LeadAcidBattery::checkSection(std::size_t const index, Result &result) const
 {
 	auto const current{result.point.sections[index].current};
 	if (current == 0)
@@ -420,7 +420,7 @@ void TractionBattery::checkSection(std::size_t const index, Result &result) cons
 		stop(std::max(0.0, config.overloadDelay - section.overloadTime), Trip::overload);
 }
 
-bool TractionBattery::Evaluate(Input const &input, Result &result) const
+bool LeadAcidBattery::Evaluate(Input const &input, Result &result) const
 {
 	if (!std::isfinite(input.current) || !std::isfinite(input.dt) || input.dt < 0 || !ValidConnection(input.connection))
 		return false;
@@ -439,7 +439,7 @@ bool TractionBattery::Evaluate(Input const &input, Result &result) const
 	return std::isfinite(result.point.voltage * result.point.current * result.appliedTime);
 }
 
-bool TractionBattery::Update(Input const &input, Result &result)
+bool LeadAcidBattery::Update(Input const &input, Result &result)
 {
 	if (!Evaluate(input, result))
 		return false;
@@ -463,13 +463,13 @@ bool TractionBattery::Update(Input const &input, Result &result)
 	return true;
 }
 
-void TractionBattery::TripCircuit()
+void LeadAcidBattery::TripCircuit()
 {
 	state.trip = Trip::invalidCircuit;
 	readIdle({}, state.lastPoint);
 }
 
-bool TractionBattery::ResetProtection()
+bool LeadAcidBattery::ResetProtection()
 {
 	if (state.sections.empty() || state.trip == Trip::invalidCircuit || Current() != 0)
 		return false;
@@ -484,7 +484,7 @@ bool TractionBattery::ResetProtection()
 	return true;
 }
 
-bool TractionBattery::RestoreSnapshot(Snapshot const &snapshot)
+bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const count{state.sections.size()};
 	if (count == 0 || snapshot.sections.size() != count || snapshot.lastPoint.sections.size() != count

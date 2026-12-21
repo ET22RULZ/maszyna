@@ -1,0 +1,112 @@
+/*
+This Source Code Form is subject to the
+terms of the Mozilla Public License, v.
+2.0. If a copy of the MPL was not
+distributed with this file, You can
+obtain one at
+http://mozilla.org/MPL/2.0/.
+*/
+
+#pragma once
+
+#include "physics/components/storageport.h"
+
+#include <cstddef>
+#include <vector>
+
+namespace physics
+{
+
+// A section keeps its own charge and RC polarization through changes of the contactors.
+template <>
+class StorageModel<StorageTechnology::leadAcid> : public StoragePort
+{
+  public:
+	struct OcvPoint
+	{
+		double soc{};
+		double cellVoltage{};
+	};
+
+	struct Config
+	{
+		int sectionCount{}; // fixed for the life of a set, independent of the contactors
+		int cellsPerSection{};
+		double capacityAh{}; // one section
+		double cellOhmicResistance{};
+		double cellPolarizationResistance{};
+		double timeConstant{};
+		std::vector<OcvPoint> ocv;
+		double minCellVoltage{};
+		double maxCellVoltage{};
+		double continuousCurrent{};
+		double peakCurrent{};
+		double overloadDelay{};
+		double chargeCurrent{};
+		double chargeEfficiency{1.0};
+		double minSoc{};
+		double maxSoc{1.0};
+		double resetCellVoltage{};
+		double resetSoc{};
+		double temperatureC{20.0};
+	};
+	Config config;
+
+	struct SectionState
+	{
+		double chargeAh{};
+		double polarizationVoltage{};
+		double temperatureC{};
+		double overloadTime{};
+	};
+
+	struct Snapshot
+	{
+		std::vector<SectionState> sections;
+		Trip trip{Trip::none};
+		double deliveredKwh{};
+		double receivedKwh{};
+		Point lastPoint;
+	};
+
+	[[nodiscard]] bool Initialize(double initialSoc);
+	[[nodiscard]] int SectionCount() const;
+	[[nodiscard]] bool ValidConnection(Connection connection) const;
+	[[nodiscard]] int ParallelStrings(Connection connection) const;
+	[[nodiscard]] bool Describe(Connection connection, Source &source) const;
+	[[nodiscard]] Limits CurrentLimits(Connection connection, double dt) const;
+	[[nodiscard]] double StateOfCharge() const;
+	[[nodiscard]] double RemainingCapacityAh(Connection connection) const;
+	[[nodiscard]] double UsableCapacityAh(Connection connection) const;
+	[[nodiscard]] SectionState const &Section(std::size_t index) const { return state.sections.at(index); }
+	[[nodiscard]] Point const &LastPoint() const { return state.lastPoint; }
+	[[nodiscard]] double TerminalVoltage() const { return state.lastPoint.voltage; }
+	[[nodiscard]] double Current() const { return state.lastPoint.current; }
+	[[nodiscard]] Trip TripReason() const { return state.trip; }
+	[[nodiscard]] bool CanSupply(Connection connection) const;
+
+	// False means a rejected input or circuit, without advancing time. A protection trip is a valid result.
+	[[nodiscard]] bool Evaluate(Input const &input, Result &result) const;
+	[[nodiscard]] bool Update(Input const &input, Result &result);
+	void TripCircuit();
+	[[nodiscard]] bool ResetProtection();
+
+	[[nodiscard]] Snapshot TakeSnapshot() const { return state; }
+	[[nodiscard]] bool RestoreSnapshot(Snapshot const &snapshot);
+
+  private:
+	Snapshot state;
+	[[nodiscard]] double cellOcv(double soc) const;
+	[[nodiscard]] double emf(SectionState const &section) const;
+	[[nodiscard]] double stringEmf(int first, int count) const;
+	[[nodiscard]] double availableAh(Connection connection, double reserve) const;
+	[[nodiscard]] double voltageMargin(SectionState const &section, double current, double dt, bool charging) const;
+	[[nodiscard]] double sectionLimit(SectionState const &section, double dt, bool charging) const;
+	[[nodiscard]] bool resolvePoint(Input const &input, Result &result) const;
+	void checkSection(std::size_t index, Result &result) const;
+	void readIdle(Connection connection, Point &point) const;
+};
+
+using LeadAcidBattery = StorageModel<StorageTechnology::leadAcid>;
+
+} // namespace physics
