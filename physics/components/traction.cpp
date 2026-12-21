@@ -582,7 +582,7 @@ double physics::Vehicle::TractionForce(double dt)
 	VoltageRelaysCheck();
 
 	drive.BeforeTractionForce(*this, dt);
-	if (DirActive != 0)
+	if (DirActive != 0 || tractionBattery)
 	{
 		drive.UpdateTractionForce(*this, DriveStep{dt, PosRatio, revolutions, dmoment, dtrans});
 	}
@@ -692,42 +692,143 @@ void physics::Vehicle::WheelsDrivenTractionForce(double dt)
 	EnginePower = ft * (1.0 + Vel);
 }
 
-void physics::Vehicle::SeriesMotorTractionForce(double dt)
+namespace
 {
-	//        enrot:=Transmision.Ratio*nrot;
-	// yB: szereg dwoch sekcji w ET42
-	if (trainType == train_type::et42 && Imax == imaxHi)
-		EngineVoltage = EngineVoltage / 2.0;
-	motorMoment = Momentum(Current(enrot, EngineVoltage)); // oblicza tez prad p/slinik
+int motorDirection(physics::Vehicle const &vehicle)
+{
+	return vehicle.CabActive == 0 ? vehicle.DirActive : vehicle.DirAbsolute;
+}
 
-	if (trainType == train_type::et42)
+bool batteryMotorsConnected(physics::Vehicle const &vehicle)
+{
+	return vehicle.TractionBatteryConnection().mode == physics::StoragePort::Mode::traction &&
+	       vehicle.DirActive != 0 && motorDirection(vehicle) != 0 && vehicle.MainCtrlActualPos > 0 &&
+	       vehicle.lineContactors.IsClosed() && !vehicle.FuseFlag && vehicle.MainCircuitPowered();
+}
+} // namespace
+
+// Each segment represents a different set of conducting strings. The source resistance
+// carries the sum of branch currents, while the starting resistors carry one branch.
+std::optional<double> physics::Vehicle::BatteryMotorCurrent(StoragePort::Source const &source) const
+{
+	if (!batteryMotorsConnected(*this))
+		return std::nullopt;
+
+	auto const direction{motorDirection(*this)};
+	auto const &row{RList[MainCtrlActualPos]};
+	auto const pathResistance{row.Mn * windingRes + row.R + CircuitRes};
+	for (auto const &segment : source.segments)
 	{
-		if (Imax == imaxHi)
-			EngineVoltage = EngineVoltage * 2;
-		if (brakes.electrodynamic.on && abs(Im) > 300) // przeiesione do physics.cpp
-			FuseOff();
+		auto const resistance{pathResistance + row.Bn * segment.resistance};
+		if (!std::isfinite(resistance) || resistance <= 0)
+			continue;
+		auto const motor{SeriesMotorDrivingCurrent(enrot, direction * segment.emf, resistance, row.Mn, row.ScndAct)};
+		auto const current{direction * row.Bn * motor};
+		auto const voltage{segment.emf - current * segment.resistance};
+		if (std::isfinite(current) && current >= 0 && voltage >= segment.lowerVoltage && voltage <= segment.upperVoltage)
+			return motor;
 	}
-	if (brakes.electrodynamic.type == dbrake_automatic && brakes.electrodynamic.on)
+	return std::nullopt;
+}
+
+// Only the selected point advances the battery. Return the time the motors actually drew current.
+double physics::Vehicle::updateBatteryTraction(double const dt)
+{
+	Im = 0;
+	Itot = 0;
+	EnginePower = 0;
+	motorMoment = 0;
+	ResistorsFlag = false;
+	batteryLoadPosition = -1;
+	auto const connection{TractionBatteryConnection()};
+	auto const direction{motorDirection(*this)};
+	// Reuse the vectors. Update overwrites the source only after the segment search is complete.
+	thread_local StoragePort::Result sample;
+	if (!batteryMotorsConnected(*this))
 	{
-		SeriesMotorDynamicBrake(dt);
+		if (!tractionBattery->Update({connection, 0, dt}, sample))
+		{
+			tractionBattery->TripCircuit();
+			CheckTractionBatteryRelays();
+		}
+		EngineVoltage = direction * MainCircuitVoltage();
+		return 0;
 	}
 
-	if (trainType == train_type::et22 && delayCtrlFlag) // szarpanie przy zmianie układu w byku
-		motorMoment = motorMoment * RList[MainCtrlActualPos].Bn / (RList[MainCtrlActualPos].Bn + 1); // zrobione w momencie, żeby nie dawac elektryki w przeliczaniu sił
+	auto const motor{tractionBattery->Describe(connection, sample.source) ? BatteryMotorCurrent(sample.source) : std::nullopt};
+	auto const &row{RList[MainCtrlActualPos]};
+	if (!motor || !tractionBattery->Update({connection, direction * row.Bn * motor.value(), dt}, sample))
+	{
+		tractionBattery->TripCircuit();
+		CheckTractionBatteryRelays();
+		return 0;
+	}
+
+	if (sample.appliedTime > 0)
+	{
+		batteryLoadPosition = MainCtrlActualPos;
+		ResistorsFlag = row.R > 0.01;
+		Im = *motor;
+		Itot = row.Bn * Im;
+		EngineVoltage = direction * sample.point.voltage;
+		EnginePower = sample.point.voltage * sample.point.current / 1000.0;
+		motorMoment = Momentum(Im) * (sample.appliedTime / dt);
+		MotorFailuresCheck(enrot);
+	}
+	if (sample.trip != StoragePort::Trip::none)
+		CheckTractionBatteryRelays();
+	return sample.appliedTime;
+}
+
+void physics::Vehicle::SeriesMotorTractionForce(double const dt)
+{
+	auto poweredTime{dt};
+	if (tractionBattery)
+	{
+		if (dt <= 0 || !std::isfinite(dt))
+			return;
+		poweredTime = updateBatteryTraction(dt);
+	}
+	else
+	{
+		//        enrot:=Transmision.Ratio*nrot;
+		// yB: szereg dwoch sekcji w ET42
+		if (trainType == train_type::et42 && Imax == imaxHi)
+			EngineVoltage = EngineVoltage / 2.0;
+		motorMoment = Momentum(Current(enrot, EngineVoltage)); // oblicza tez prad p/slinik
+
+		if (trainType == train_type::et42)
+		{
+			if (Imax == imaxHi)
+				EngineVoltage = EngineVoltage * 2;
+			if (brakes.electrodynamic.on && abs(Im) > 300) // przeiesione do physics.cpp
+				FuseOff();
+		}
+		if (brakes.electrodynamic.type == dbrake_automatic && brakes.electrodynamic.on)
+		{
+			SeriesMotorDynamicBrake(dt);
+		}
+
+		if (trainType == train_type::et22 && delayCtrlFlag) // szarpanie przy zmianie układu w byku
+			motorMoment = motorMoment * RList[MainCtrlActualPos].Bn / (RList[MainCtrlActualPos].Bn + 1); // zrobione w momencie, żeby nie dawac elektryki w przeliczaniu sił
+	}
 
 	if (abs(Im) > Imax)
-		Vhyp += dt; //*(abs(Im) / Imax - 0.9) * 10; // zwieksz czas oddzialywania na PN
+		Vhyp += poweredTime; // zwieksz czas oddzialywania na PN
 	else
 		Vhyp = 0;
 	if (Vhyp > CtrlDelay / 2) // jesli czas oddzialywania przekroczony
 		FuseOff(); // wywalanie bezpiecznika z powodu przetezenia silnikow
 
-	if ((brakes.electrodynamic.type == dbrake_automatic || brakes.electrodynamic.type == dbrake_switch) && brakes.electrodynamic.on)
-		Itot = Im * 2; // 2x2 silniki w EP09
-	else if (trainType == train_type::emu && imin == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
-		Itot = Im;
-	else
-		Itot = Im * RList[MainCtrlActualPos].Bn; // prad silnika * ilosc galezi
+	if (!tractionBattery)
+	{
+		if ((brakes.electrodynamic.type == dbrake_automatic || brakes.electrodynamic.type == dbrake_switch) && brakes.electrodynamic.on)
+			Itot = Im * 2; // 2x2 silniki w EP09
+		else if (trainType == train_type::emu && imin == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
+			Itot = Im;
+		else
+			Itot = Im * RList[MainCtrlActualPos].Bn; // prad silnika * ilosc galezi
+	}
 	Mw = motorMoment * Transmision.Ratio * Transmision.Efficiency;
 	Fw = Mw * 2.0 / wheelDiameter;
 	ft = Fw * nPoweredAxles; // sila trakcyjna
@@ -1562,7 +1663,7 @@ double physics::Vehicle::Momentum(double I) const
 	int SP;
 
 	SP = ScndCtrlActualPos;
-	if (ScndInMain && !(RList[MainCtrlActualPos].ScndAct == 255))
+	if ((tractionBattery || ScndInMain) && RList[MainCtrlActualPos].ScndAct != 255)
 		SP = RList[MainCtrlActualPos].ScndAct;
 
 	// the Pascal original had no mfi0 term: mfi * I * (1 - 1 / (|I| / mIsat + 1)), the same |I| / (|I| + mIsat) factor

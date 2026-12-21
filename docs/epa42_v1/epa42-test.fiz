@@ -1,4 +1,4 @@
-// EPA42. Main circuit test fixture. Voltage is at no load until the battery and motor currents are solved together.
+// EPA42. Main circuit test fixture for joint battery and motor current calculations.
 // The proposed rebuild of the SP42, topic 3252/17 (1976), pp. 52-53, fig. 2:
 // two 170 kW LSa-430 motors, four equal sections sharing 360 TS8u cells, 760 Ah per series string.
 // The dimensions, brakes and couplers below are placeholders from tests/unit/data/wagon.json.
@@ -25,7 +25,9 @@ AccuOCV:
 END-OCV
 
 // First fit for one LSa-430. Intermediate fields (71.5 and 45 percent) are estimates.
-Engine: EngineType=ElectricSeriesMotor Trans=17:75 WindingRes=0.1953
+// Test limits only, with a lossless transmission for force comparisons.
+Engine: EngineType=ElectricSeriesMotor Trans=17:75 TransEff=1 WindingRes=0.1953 nmax=3000
+Circuit: CircuitRes=0 ImaxLo=540 ImaxHi=540
 MotorParamTable0:
 0  20.0237   156.957  0.0000  129.5567   158.615  0.0000  0
 1  21.8211   288.732  0.0000  140.8378   293.822  0.0000  0

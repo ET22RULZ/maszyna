@@ -498,3 +498,216 @@ TEST_CASE("battery supply: legacy accumulators keep their low voltage supply and
 	CHECK(engine->NonCollectorVoltage() == doctest::Approx(684));
 	CHECK_FALSE(engine->MainSwitchCheck());
 }
+
+namespace
+{
+void connectMotors(test::vehicle &engine, int const position, int const direction = 1)
+{
+	closeBreaker(engine);
+	REQUIRE((direction == 1 ? engine->DirectionForward() : engine->DirectionBackward()));
+	engine->brakes.cylinderPressure = 0;
+	engine->brakePipe.SetPressure(5.0);
+	engine->SetMainCtrlPos(position);
+	engine->MainCtrlActualPos = position;
+	engine->lineContactors.Close();
+	REQUIRE(engine->MainCircuitPowered());
+}
+
+// Invert the measured full-field back EMF, independently of the quadratic current solver.
+double fullFieldSpeed(double const motorVoltage, double const amps)
+{
+	return (motorVoltage - amps * 0.1953) / (129.5567 * amps / (amps + 158.615));
+}
+} // namespace
+
+TEST_CASE("battery traction: the four connections draw 300 A per motor in either direction")
+{
+	struct Point
+	{
+		int position;
+		double packAmps;
+		double sectionAmps;
+		double voltage;
+		double motorVoltage;
+	};
+	for (auto const &point : {Point{1, 300, 75, 178.5, 89.25}, Point{3, 300, 150, 354, 177},
+	                          Point{7, 300, 300, 696, 348}, Point{11, 600, 600, 672, 672}})
+	{
+		for (int const direction : {1, -1})
+		{
+			CAPTURE(point.position);
+			CAPTURE(direction);
+			test::vehicle engine{epa42(), 0.0, "test", 1};
+			connectMotors(engine, point.position, direction);
+			engine->enrot = direction * fullFieldSpeed(point.motorVoltage, 300);
+			engine->SeriesMotorTractionForce(10);
+			auto const &pack{*engine->TractionPack()};
+			REQUIRE(engine->lineBreaker.IsClosed());
+			CHECK(pack.TripReason() == physics::StoragePort::Trip::none);
+			CHECK(engine->Im == doctest::Approx(direction * 300));
+			CHECK(engine->Itot == doctest::Approx(direction * point.packAmps));
+			CHECK(pack.Current() == doctest::Approx(point.packAmps));
+			CHECK(pack.TerminalVoltage() == doctest::Approx(point.voltage));
+			CHECK(engine->EngineVoltage == doctest::Approx(direction * point.voltage));
+			CHECK(engine->MainCircuitVoltage() == doctest::Approx(point.voltage));
+			CHECK(engine->TractionMotorVoltage() == doctest::Approx(point.motorVoltage));
+			CHECK(engine->EnginePower == doctest::Approx(point.voltage * point.packAmps / 1000));
+			CHECK(engine->CatenaryCurrent() == 0);
+			auto const moment{direction * 20.0237 * 300 * 300 / (300 + 156.957)};
+			CHECK(engine->Mm() == doctest::Approx(moment));
+			CHECK(engine->Ft() == doctest::Approx(moment * (75.0 / 17) * 2 / 0.55));
+			CHECK(pack.TakeSnapshot().deliveredKwh == doctest::Approx(point.voltage * point.packAmps * 10 / 3.6e6));
+			for (std::size_t i = 0; i < 4; ++i)
+			{
+				CHECK(pack.LastPoint().sections[i].current == doctest::Approx(point.sectionAmps));
+				CHECK(760 - pack.Section(i).chargeAh == doctest::Approx(point.sectionAmps * 10 / 3600));
+			}
+		}
+	}
+}
+
+TEST_CASE("battery traction: a weaker parallel string drops out at light load without any trial discharge")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	connectMotors(engine, 3);
+	auto pack{*engine->TractionPack()};
+	auto snapshot{pack.TakeSnapshot()};
+	snapshot.sections[2].polarizationVoltage = 4;
+	snapshot.sections[3].polarizationVoltage = 4;
+	REQUIRE(pack.RestoreSnapshot(snapshot));
+	auto const connection{engine->TractionBatteryConnection()};
+	physics::StoragePort::Source source;
+	REQUIRE(pack.Describe(connection, source));
+	REQUIRE(source.segments.size() == 2);
+	// 360 V and 352 V, each through 0.04 ohm. The weaker string joins at 200 A.
+	for (int const amps : {100, 200, 300})
+	{
+		CAPTURE(amps);
+		auto const voltage{amps <= 200 ? 360 - 0.04 * amps : 356 - 0.02 * amps};
+		engine->enrot = fullFieldSpeed(voltage / 2, amps);
+		auto const motor{engine->BatteryMotorCurrent(source)};
+		REQUIRE(motor.has_value());
+		CHECK(*motor == doctest::Approx(amps));
+		physics::StoragePort::Result trial;
+		REQUIRE(pack.Evaluate({connection, *motor, 1}, trial));
+		CHECK(trial.point.voltage == doctest::Approx(voltage));
+		CHECK(trial.point.sections[0].current == doctest::Approx(std::min(amps, 250)));
+		CHECK(trial.point.sections[2].current == doctest::Approx(std::max(0, amps - 250)));
+		CHECK(engine->Im == 0);
+		CHECK(engine->Itot == 0);
+		CHECK(engine->EnginePower == 0);
+		CHECK(pack.Section(0).chargeAh == 760);
+		CHECK(engine->TractionPack()->Section(0).chargeAh == 760);
+	}
+}
+
+TEST_CASE("battery traction: starting and circuit resistances are upstream of both motors")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	connectMotors(engine, 2);
+	engine->CircuitRes = 0.02;
+	engine->SetMainCtrlPos(11);
+	engine->enrot = fullFieldSpeed(156, 300);
+	engine->SeriesMotorTractionForce(1);
+	CHECK(engine->Im == doctest::Approx(300));
+	CHECK(engine->ResistorsFlag);
+	CHECK(engine->MainCircuitVoltage() == doctest::Approx(354));
+	CHECK(engine->TractionMotorVoltage() == doctest::Approx(156));
+	engine->MainCtrlActualPos = 7;
+	CHECK(engine->MainCircuitVoltage() == doctest::Approx(4 * (180 - engine->TractionPack()->Section(0).polarizationVoltage)));
+}
+
+TEST_CASE("battery traction: all three field steps use the camshaft for back EMF and torque")
+{
+	struct Field
+	{
+		int position;
+		double flux;
+		double saturation;
+		double torque;
+		double torqueSaturation;
+	};
+	for (auto const field : {Field{12, 140.8378, 293.822, 21.8211, 288.732}, Field{13, 171.7368, 664.152, 26.79, 653.025},
+	                         Field{14, 261.279, 1737.335, 41.5797, 1737.335}})
+	{
+		CAPTURE(field.position);
+		test::vehicle engine{epa42(), 0.0, "test", 1};
+		connectMotors(engine, field.position);
+		engine->enrot = (672 - 300 * 0.1953) / (field.flux * 300 / (300 + field.saturation));
+		engine->SeriesMotorTractionForce(0.1);
+		CHECK(engine->Im == doctest::Approx(300));
+		CHECK(engine->Mm() == doctest::Approx(field.torque * 300 * 300 / (300 + field.torqueSaturation)));
+	}
+}
+
+TEST_CASE("battery traction: an immediate section overcurrent opens the breaker without delivering an impulse")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	connectMotors(engine, 11);
+	engine->enrot = 0;
+	engine->SeriesMotorTractionForce(0.1);
+	CHECK(engine->TractionPack()->TripReason() == physics::StoragePort::Trip::overcurrent);
+	CHECK_FALSE(engine->lineBreaker.IsClosed());
+	CHECK_FALSE(engine->lineContactors.IsClosed());
+	CHECK(engine->TractionPack()->Section(0).chargeAh == 760);
+	CHECK(engine->TractionPack()->Current() == 0);
+	CHECK(engine->Im == 0);
+	CHECK(engine->EnginePower == 0);
+	CHECK(engine->Ft() == 0);
+}
+
+TEST_CASE("battery traction: the normal force step starts off wire and the next step sees polarization")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	closeBreaker(engine);
+	REQUIRE(engine->DirectionForward());
+	engine->brakes.cylinderPressure = 0;
+	engine->brakePipe.SetPressure(5.0);
+	engine->SetMainCtrlPos(1);
+	engine->AutoRelayCheck();
+	REQUIRE(engine->lineContactors.IsClosed());
+	REQUIRE(engine->MainCtrlActualPos == 1);
+	engine.step();
+	auto const &pack{*engine->TractionPack()};
+	auto const amps{180 / (2 * 0.1953 + 0.02 / 4)};
+	REQUIRE(engine->Im == doctest::Approx(amps));
+	CHECK(engine->Ft() > 0);
+	CHECK(engine->EnginePower == doctest::Approx((180 - 0.005 * amps) * amps / 1000));
+	CHECK(760 - pack.Section(0).chargeAh == doctest::Approx(amps * 0.01 / (4 * 3600)).epsilon(1e-9));
+	auto const drop{pack.Section(0).polarizationVoltage};
+	REQUIRE(drop > 0);
+	engine->enrot = 0;
+	engine->SeriesMotorTractionForce(0.01);
+	CHECK(engine->Im == doctest::Approx((180 - drop) / (2 * 0.1953 + 0.005)).epsilon(1e-9));
+	auto const remaining{pack.Section(0).chargeAh};
+	engine->lineContactors.Open();
+	engine->SeriesMotorTractionForce(0.01);
+	CHECK(pack.Section(0).chargeAh == remaining);
+	CHECK(pack.Current() == 0);
+	CHECK(engine->Im == 0);
+	CHECK(engine->Itot == 0);
+	CHECK(engine->EnginePower == 0);
+	CHECK(engine->Ft() == 0);
+}
+
+TEST_CASE("battery traction: rejecting a trial and pausing leave the last accepted reading intact")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	connectMotors(engine, 1);
+	engine->enrot = fullFieldSpeed(89.25, 300);
+	engine->SeriesMotorTractionForce(1);
+	auto const &pack{*engine->TractionPack()};
+	auto const remaining{pack.Section(0).chargeAh};
+	auto const drop{pack.Section(0).polarizationVoltage};
+	physics::StoragePort::Source source;
+	REQUIRE(pack.Describe(engine->TractionBatteryConnection(), source));
+	source.segments.front().lowerVoltage = 179;
+	CHECK_FALSE(engine->BatteryMotorCurrent(source).has_value());
+	engine->SeriesMotorTractionForce(0);
+	CHECK(pack.Section(0).chargeAh == remaining);
+	CHECK(pack.Section(0).polarizationVoltage == drop);
+	CHECK(pack.TripReason() == physics::StoragePort::Trip::none);
+	CHECK(engine->Im == doctest::Approx(300));
+	CHECK(engine->MainCircuitVoltage() == doctest::Approx(178.5));
+	CHECK(engine->lineBreaker.IsClosed());
+}

@@ -1888,6 +1888,8 @@ class Vehicle
 	void UpdateSeriesMotorDynamicBrakeFlag();
 	double SeriesMotorCurrent(double n, double U, double R, double Mn) const;
 	double SeriesMotorDrivingCurrent(double n, double U, double Rz, double Mn, int SP) const;
+	// Signed current of one motor at the actual notch and speed, without advancing the pack.
+	std::optional<double> BatteryMotorCurrent(StoragePort::Source const &source) const;
 	void MotorFailuresCheck(double n);
 	double Momentum(double I) const;
 	double MomentumF(double I, double Iw, int SCP) const;
@@ -2013,6 +2015,8 @@ class Vehicle
 	// the state and the definition no code outside the vehicle uses
 	std::optional<TractionBattery> tractionBattery;
 	StoragePort::Mode tractionBatteryMode{StoragePort::Mode::isolated};
+	int batteryLoadPosition{-1};
+	double updateBatteryTraction(double dt);
 	// what a governor with steps of the fill goes by (DieselElectricGovernedRevolutions())
 	int dieselGovernorPosition() const;
 	// the engine held at the revolutions of no power whatever the controller says

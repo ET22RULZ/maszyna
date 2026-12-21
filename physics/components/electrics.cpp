@@ -1037,6 +1037,7 @@ void physics::Vehicle::MainSwitch_(bool const State)
 			if (tractionBattery)
 			{
 				lineContactors.Open();
+				batteryLoadPosition = -1;
 				EngineVoltage = 0;
 				Im = 0;
 				Itot = 0;
@@ -1185,7 +1186,13 @@ bool physics::Vehicle::GensetFuel(double const Litres)
 double physics::Vehicle::TractionSourceVoltage() const
 {
 	if (tractionBattery)
+	{
+		// A camshaft change invalidates the last loaded reading even before the next force step.
+		if (batteryLoadPosition == MainCtrlActualPos && Itot != 0 && DirActive != 0 && lineBreaker.IsClosed() &&
+		    lineContactors.IsClosed() && tractionBatteryMode == StoragePort::Mode::traction)
+			return tractionBattery->TerminalVoltage();
 		return batteryFeed(*this).voltage;
+	}
 	return GensetSelected() ? Genset.voltage : pantographCircuit.SupplyVoltage();
 }
 
