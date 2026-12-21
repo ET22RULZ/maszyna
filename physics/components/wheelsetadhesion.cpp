@@ -162,7 +162,7 @@ void physics::WheelsetAdhesion::updateLoads(Inputs const &In)
 			std::size_t poweredInBogie{0};
 			for (std::size_t q = bogie * perBogie; q < (bogie + 1) * perBogie; ++q)
 			{
-				poweredInBogie += q < static_cast<std::size_t>(In.powered) ? 1 : 0;
+				poweredInBogie += In.IsPowered(q) ? 1 : 0;
 			}
 			auto const bogieForce{In.powered > 0 ? In.tractiveForce * static_cast<double>(poweredInBogie) / In.powered : 0.0};
 			auto const x{bogieBase * (0.5 - static_cast<double>(j) / static_cast<double>(perBogie - 1))};
@@ -217,7 +217,7 @@ double physics::WheelsetAdhesion::Update(Inputs const &In)
 	auto total{0.0};
 	for (std::size_t k = 0; k < count; ++k)
 	{
-		auto moment{k < static_cast<std::size_t>(In.powered) && In.powered > 0 ? In.tractiveForce / In.powered * In.radius : 0.0};
+		auto moment{In.IsPowered(k) ? In.tractiveForce / In.powered * In.radius : 0.0};
 		if (In.forceShares.size() == count)
 		{
 			moment = In.tractiveForce * In.forceShares[k] / In.forceDivisor * In.radius;

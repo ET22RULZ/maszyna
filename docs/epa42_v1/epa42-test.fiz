@@ -1,15 +1,27 @@
 // EPA42. Main circuit test fixture for joint battery and motor current calculations.
 // The proposed rebuild of the SP42, topic 3252/17 (1976), pp. 52-53, fig. 2:
 // two 170 kW LSa-430 motors, four equal sections sharing 360 TS8u cells, 760 Ah per series string.
-// The dimensions, brakes and couplers below are placeholders from tests/unit/data/wagon.json.
-Param. Category=train M=64000 Vmax=90 PWR=340
-Dimensions: L=26.8 H=4.7 W=2.88 Cx=0.15
-Wheels: D=1.100 Tw=1.435 Axle=Bo'2' Ad=2.5 Bd=19.5 Rmin=80 BearingType=Roll
-Brake: BrakeValve=KE NBpA=6 MBF=15 MaxBP=3.8 TareMaxBP=2.3 BCN=12 BCR=0.127 BCD=0.04 BCM=1.5 BCS=0.9 BSA=0 BM=Disk1 BVV=125
-BuffCoupl. CType=Screw kB=9200 DmaxB=0.11 FmaxB=600 kC=4800 DmaxC=0.1 FmaxC=850 beta=0.58 AllowedFlag=115
-Cntrl. BrakeSystem=Pneumatic LocalBrake=ManualBrake BrakeDelays=P MaxBPMass=63 MCPN=14 SCIM=1 Camshaft=Yes GroundRelayStart=Automatic MainStart=Manual MainInitTime=0.1
-// Separate 24 V control battery and relay settings for tests only. PA starts in traction, breaker open.
-Light: LMaxVoltage=24
+// Chassis, brakes, control timing, couplers, safety and lights from 6d.fiz.inc (Cooleyorz, youBy, matfre96).
+// p1 = 64 t including the pack. p2 = 4.0 bar as in the repository's sm42_v1/6d1 reference.
+// Long hood at end 0. Only axles 3 and 4 under the short hood have traction motors.
+Param. Category=train M=64000 Mred=10000 Vmax=90 PWR=340 SandCap=300
+Dimensions: L=14.24 H=4.285 W=3.170 Cx=0.2
+Wheels: D=1.100 AIM=4000 Tw=1.435 Axle=2'Bo' AdhesionModel=Polach Ad=2.6 Bd=7.524 Rmin=80
+Brake: BrakeValve=LSt NBpA=4 MBF=85.0 MaxBP=4.0 MaxASBP=1.8 BCN=4 BCR=0.1143 BCD=0.05 BCM=6.68 HiPP=5.0 LoPP=3.5 Vv=0.8 MinCP=7.0 MaxCP=8.0 CompressorSpeed=0.057 CompressorPower=Engine BVV=200 BRE=0.85
+BuffCoupl. ControlType=sm42 CType=Screw kB=9200 DmaxB=0.15 FmaxB=740 kC=4800 DmaxC=0.15 FmaxC=780 beta=0.58 AllowedFlag=39
+Cntrl. BrakeSystem=Pneumatic BCPN=6 BDelay1=15 BDelay2=3 BDelay3=36 BDelay4=22 ASB=Manual LocalBrake=PneumaticBrake MCPN=14 SCIM=1 Camshaft=Yes GroundRelayStart=Automatic MainStart=Manual MainInitTime=0.1 AutoRelay=No IniCDelay=0.5 SCDelay=0.1 BrakeDelays=GP BrakeHandle=FV4a LocBrakeHandle=FD1 ManualBrake=Yes ConverterStart=Automatic
+-1 0.7 	-1	15 Pneumatic
+ 0 0.5	-1	9  Pneumatic
+ 1 0.45	-1	9  Pneumatic
+ 2 0.41	-1	9  Pneumatic
+ 3 0.38	-1	9  Pneumatic
+ 4 0.34	-1	9  Pneumatic
+ 5 0.28	-1	9  Pneumatic
+ 6 0	-1	15 Pneumatic
+
+Security: AwareSystem=Active AwareMinSpeed=0.0 AwareDelay=60 SoundSignalDelay=2.5 MaxHoldTime=1.0 EmergencyBrakeDelay=2.5 RadioStop=Yes AwareOffInShuntMode=Yes
+
+Light: Light=Generator LGeneratorEngine=ElectricSeriesMotor LMaxVoltage=110 LMaxCurrent=91
 
 // Only AccuModel=LeadAcid on the engine supply enables the model. Cap is in Ah per section.
 // The following are synthetic values for tests. R0 and Rp in ohms per cell, Tau in seconds.
@@ -25,8 +37,8 @@ AccuOCV:
 END-OCV
 
 // First fit for one LSa-430. Intermediate fields (71.5 and 45 percent) are estimates.
-// Test limits only, with a lossless transmission for force comparisons.
-Engine: EngineType=ElectricSeriesMotor Trans=17:75 TransEff=1 WindingRes=0.1953 nmax=3000
+// Test limits only, TransEff defaults to 1 as in 6d.fiz.inc.
+Engine: EngineType=ElectricSeriesMotor Trans=17:75 WindingRes=0.1953 nmax=3000
 Circuit: CircuitRes=0 ImaxLo=540 ImaxHi=540
 MotorParamTable0:
 0  20.0237   156.957  0.0000  129.5567   158.615  0.0000  0

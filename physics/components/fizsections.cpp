@@ -202,6 +202,8 @@ void physics::Vehicle::LoadFIZ_Wheels(std::string const &line)
 	extract_value(AxleArangement, "Axle", line, "");
 	nPoweredAxles = s2NPW(AxleArangement);
 	nAxles = nPoweredAxles + s2NNW(AxleArangement);
+	// A traction pack can drive one bogie behind a carrying bogie (2'Bo').
+	leadingUnpoweredAxles = s2NNW(AxleArangement.substr(0, AxleArangement.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ")));
 
 	BearingType = extract_value("BearingType", line) == "Roll" ? 1 : 0;
 

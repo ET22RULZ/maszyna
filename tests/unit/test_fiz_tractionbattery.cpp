@@ -282,7 +282,8 @@ TEST_CASE("battery supply: starting EPA42 at zero on unelectrified track, withou
 	CHECK_FALSE(engine->MainSwitchCheck());
 	engine.run(0.5);
 	REQUIRE(engine->lowVoltage.IsAvailable());
-	CHECK(engine->lowVoltage.Voltage24v() <= 24);
+	CHECK(engine->lowVoltage.config.nominalBatteryVoltage == 110);
+	CHECK(engine->lowVoltage.BatteryVoltage() <= 110);
 	CHECK(engine->MainCtrlActualPos == 0);
 	CHECK(engine->EnginePowerSourceVoltage() == doctest::Approx(180));
 	CHECK(engine->MainCircuitVoltage() == 0);
@@ -301,8 +302,15 @@ TEST_CASE("battery supply: starting EPA42 at zero on unelectrified track, withou
 	CHECK(engine->pantographCircuit.SupplyVoltage() == 0);
 	CHECK(engine->CatenaryCurrent() == 0);
 	CHECK(engine->TractionPack()->StateOfCharge() == 1);
+	// The automatic converter of the 6D keeps control power after the battery switch opens.
 	engine->BatterySwitch(false, range_t::local);
 	engine.run(0.2);
+	CHECK_FALSE(engine->lowVoltage.IsBatteryOn());
+	CHECK(engine->converter.IsRunning());
+	CHECK(engine->lowVoltage.Is110vAvailable());
+	CHECK(engine->lineBreaker.IsClosed());
+	engine->lowVoltage.SetSupply(0, false);
+	engine->VoltageRelaysCheck();
 	CHECK_FALSE(engine->lineBreaker.IsClosed());
 	CHECK_FALSE(engine->MainCircuitPowered());
 	CHECK(engine->MainCircuitVoltage() == 0);

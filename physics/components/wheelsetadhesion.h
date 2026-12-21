@@ -97,7 +97,7 @@ class WheelsetAdhesion
 		double inertia{0.0}; // of a wheelset with what turns with it [kg m2]
 		double weight{0.0}; // of the vehicle on its wheelsets [N]
 		int wheelsets{1};
-		int powered{1}; // the first ones
+		int powered{1};
 		double tractiveForce{0.0}; // of the motors together at the rims [N], along the axis of the vehicle
 		double brakeForce{0.0}; // of the brakes together at the rims [N], against the turning
 		polach::Parameters rail{};
@@ -109,6 +109,12 @@ class WheelsetAdhesion
 		std::span<double const> forceShares{};
 		// what the shares are divided by
 		double forceDivisor{1.0};
+		int firstPowered{0}; // index from the front of the vehicle, independent of direction
+		bool IsPowered(std::size_t index) const
+		{
+			auto const offset{static_cast<int>(index) - firstPowered};
+			return offset >= 0 && offset < powered;
+		}
 	};
 	// a step: the force of all the wheelsets on the rails along the axis of the vehicle [N]
 	double Update(Inputs const &In);

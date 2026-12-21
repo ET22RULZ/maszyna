@@ -26,6 +26,7 @@ http://mozilla.org/MPL/2.0/.
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <ranges>
 #include <utility>
 #include <vector>
@@ -766,7 +767,8 @@ void physics::Vehicle::ComputeConstans(void)
 	double HideModifier;
 	double Curvature; // Ra 2014-07: odwrotność promienia
 
-	TotalMassxg = totalMass * g; // TotalMass*g
+	// The equivalent rotating mass adds inertia, not axle load. Keep the existing weight for legacy vehicles.
+	TotalMassxg = (tractionBattery ? totalMass - mred : totalMass) * g;
 	BearingF = DamageFlag.HasAny(VehicleDamage::bearing) ? 2.0 : 0;
 
 	HideModifier = 0; // int(Couplers[0].CouplingFlag>0)+int(Couplers[1].CouplingFlag>0);
@@ -861,6 +863,7 @@ void physics::Vehicle::ComputeTotalForce(double dt)
 	if (tractionBattery && (!std::isfinite(dt) || dt <= 0))
 		return;
 
+	railTractionForce = 0;
 	Vel = std::abs(travelSpeed) * 3.6; // prędkość w km/h
 
 	// McZapkie-031103: sprawdzanie czy warto liczyc fizyke i inne updaty
@@ -954,6 +957,7 @@ void physics::Vehicle::ComputeTotalForce(double dt)
 	{
 		UpdateVehicleSlip(dt);
 	}
+	railTractionForce = FTrain / FT_factor;
 	nrot_eps = (abs(nrotValue) - old_nrot) / dt;
 	// doliczenie sił z innych pojazdów
 	for (auto const end : VehicleEnds)
@@ -1170,16 +1174,30 @@ double physics::Vehicle::FrictionForce() const
 	return FF;
 }
 
+// Only driven wheelsets carry the traction effort. The pneumatic brake acts on all
+// wheelsets. The whole-vehicle model assumes equal axle loads.
+double physics::Vehicle::TractionAdhesionLimit(double const coefficient) const
+{
+	auto const share{tractionBattery && nAxles > 0 ? static_cast<double>(nPoweredAxles) / nAxles : 1.0};
+	return TotalMassxg * coefficient * share;
+}
+
 // the wheels of the vehicle as a whole slipping, by Adhesive(): FTrain and brakingForce held to what the rail takes
 void physics::Vehicle::UpdateVehicleSlip(double const dt)
 {
-	auto Fwheels{FTrain - brakingForce * Sign(travelSpeed)};
-	if (Vel > 0.1 // crude trap, to prevent braked stationary vehicles from passing fb > mass * adhesive test
-	    && std::abs(Fwheels) > TotalMassxg * Adhesive(RunningTrack.friction))
+	// On the battery locomotive the two motor axles cannot borrow the adhesion
+	// of the carrying bogie through the small residual brake force.
+	auto const driving{tractionBattery && std::abs(FTrain) > brakingForce};
+	auto Fwheels{driving ? FTrain : FTrain - brakingForce * Sign(travelSpeed)};
+	auto const coefficient{Adhesive(RunningTrack.friction)};
+	auto const limit{driving ? TractionAdhesionLimit(coefficient) : TotalMassxg * coefficient};
+	// Allow wheelspin on starting, but never start a skid from the brakes at rest.
+	auto const breakingAway{(Vel > 0.1 || driving) && std::abs(Fwheels) > limit};
+	if (breakingAway)
 	{
 		slippingWheels = true;
 	}
-	if (true == slippingWheels && Vel < 0.1 // the same crude trap: (nearly) stopped vehicle...
+	if (slippingWheels && Vel < 0.1 && !(driving && breakingAway)
 	    && std::abs(nrotValue * std::numbers::pi * wheelDiameter - travelSpeed) < 0.1 / 3.6) // ...with wheels turning at its speed, i.e. locked wheels at the end of a skid
 	{
 		// locked wheels never pass the rotation speed test below once the vehicle stops, and a skidding vehicle
@@ -1191,8 +1209,12 @@ void physics::Vehicle::UpdateVehicleSlip(double const dt)
 	if (true == slippingWheels)
 	{
 
-		temp_nrot = ComputeRotatingWheel(Fwheels - Sign(nrotValue * std::numbers::pi * wheelDiameter - travelSpeed) * Adhesive(RunningTrack.friction) * TotalMassxg, dt, nrotValue);
-		if (Sign(nrotValue * std::numbers::pi * wheelDiameter - travelSpeed) * Sign(temp_nrot * std::numbers::pi * wheelDiameter - travelSpeed) < 0)
+		// Sign(0) is positive. At the onset of slipping the effort sets the direction,
+		// including braking and starting towards the rear of the locomotive.
+		auto const slip{nrotValue * std::numbers::pi * wheelDiameter - travelSpeed};
+		auto const reaction{tractionBattery && std::abs(slip) < 1e-9 ? Sign(Fwheels) : Sign(slip)};
+		temp_nrot = ComputeRotatingWheel(Fwheels - reaction * limit, dt, nrotValue);
+		if (reaction * Sign(temp_nrot * std::numbers::pi * wheelDiameter - travelSpeed) < 0)
 		{
 			slippingWheels = false;
 			temp_nrot = travelSpeed / std::numbers::pi / wheelDiameter;
@@ -1200,8 +1222,11 @@ void physics::Vehicle::UpdateVehicleSlip(double const dt)
 	}
 	if (true == slippingWheels)
 	{
-		Fwheels = Sign(temp_nrot * std::numbers::pi * wheelDiameter - travelSpeed) * TotalMassxg * Adhesive(RunningTrack.friction);
-		LimitForcesToWheels(Fwheels);
+		Fwheels = Sign(temp_nrot * std::numbers::pi * wheelDiameter - travelSpeed) * limit;
+		if (driving)
+			FTrain = Fwheels;
+		else
+			LimitForcesToWheels(Fwheels);
 		if (std::abs(nrotValue) < 0.1)
 		{
 			wheelFlat = sqrt(square(wheelFlat) + abs(Fwheels) / nAxles * Vel * 0.000002);
@@ -1253,6 +1278,7 @@ void physics::Vehicle::UpdateWheelsetAdhesion(double const dt)
 	    .bogieBase = aDist,
 	    .forceShares = circuitForceShares(),
 	    .forceDivisor = wheelsetForceDivisor,
+	    .firstPowered = tractionBattery ? leadingUnpoweredAxles : 0,
 	};
 	auto const Fwheels{wheelsetAdhesion.Update(inputs)};
 	slippingWheels = wheelsetAdhesion.IsSlipping();
@@ -1261,7 +1287,14 @@ void physics::Vehicle::UpdateWheelsetAdhesion(double const dt)
 		return;
 	}
 	LimitForcesToWheels(Fwheels);
-	auto const rimSpeed{wheelsetAdhesion.RimSpeed(travelSpeed)};
+	auto rimSpeed{wheelsetAdhesion.RimSpeed(travelSpeed)};
+	// The carrying bogie cannot slow the motors down when the driven bogie spins.
+	auto const slips{wheelsetAdhesion.SlipVelocities()};
+	if (tractionBattery && nPoweredAxles > 0 && slips.size() == static_cast<std::size_t>(nAxles))
+	{
+		auto const driven{slips.subspan(inputs.firstPowered, nPoweredAxles)};
+		rimSpeed = travelSpeed + std::accumulate(driven.begin(), driven.end(), 0.0) / nPoweredAxles;
+	}
 	if (std::abs(rimSpeed) < 0.1 * std::numbers::pi * wheelDiameter)
 	{
 		wheelFlat = sqrt(square(wheelFlat) + abs(Fwheels) / nAxles * Vel * 0.000002);
@@ -1301,7 +1334,7 @@ double physics::Vehicle::ComputeRotatingWheel(double WForce, double dt, double n
 {
 	double newn = 0;
 	double eps = 0;
-	if (n == 0 && WForce * Sign(travelSpeed) < 0)
+	if (n == 0 && WForce * Sign(travelSpeed) < 0 && !(tractionBattery && travelSpeed == 0))
 		newn = 0;
 	else
 	{

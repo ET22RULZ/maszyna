@@ -1115,6 +1115,8 @@ class Vehicle
 	// momenty
 	double const &Mm() const { return motorMoment; }
 	double const &Ft() const { return ft; }
+	double RailTractionForce() const { return railTractionForce; } // after adhesion, before couplers and grade [N]
+	double TractionAdhesionLimit(double coefficient) const;
 	// Ra: Im jest ujemny, jeśli lok jedzie w stronę sprzęgu 1
 	// a ujemne powinien być przy odwróconej polaryzacji sieci...
 	// w wielu miejscach jest używane abs(Im)
@@ -2098,6 +2100,8 @@ class Vehicle
 	double nrot_eps = 0.0; // przyspieszenie kątowe kół (bez kierunku)
 	double dL = 0.0;
 	double FTrain = 0.0;
+	double railTractionForce{};
+	int leadingUnpoweredAxles{};
 	double FTotal = 0.0; /*! calkowita sila dzialajaca na pojazd*/
 	double Ntotal = 0.0; /*!s siła nacisku klockow*/
 	bool TUHEX_ResChange = false; /*czy zmiana rezystancji hamowania ED - odwzbudzanie*/
