@@ -959,6 +959,7 @@ struct physics::Vehicle::BatteryInput
 	bool apply(Vehicle &vehicle, std::map<std::string, std::string, std::less<>> const &lines)
 	{
 		vehicle.tractionBattery.reset();
+		vehicle.tractionBatteryMode = StoragePort::Mode::isolated;
 		if (!requested)
 			return true;
 		auto const power{lines.find("Power")};
@@ -1002,6 +1003,7 @@ struct physics::Vehicle::BatteryInput
 		if (!vehicle.setupTractionBattery(pack, initialSoc))
 			return false;
 		vehicle.tractionBattery.emplace(std::move(pack));
+		vehicle.tractionBatteryMode = StoragePort::Mode::traction;
 		return true;
 	}
 };

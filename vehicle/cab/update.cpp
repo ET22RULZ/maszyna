@@ -108,7 +108,11 @@ void tripConverterOverload(physics::Vehicle *controlled)
 // the voltage across the motors shown by its gauge
 void updateEngineVoltage(TGauge &gauge, physics::Vehicle const *controlled)
 {
-	if (controlled->brakes.electrodynamic.on)
+	if (controlled->TractionPack())
+	{
+		gauge.UpdateValue(static_cast<float>(controlled->TractionMotorVoltage()));
+	}
+	else if (controlled->brakes.electrodynamic.on)
 	{
 		gauge.UpdateValue(static_cast<float>(std::abs(controlled->Im * 5)));
 	}
@@ -689,7 +693,11 @@ void TTrain::updateTachometer(double const Deltatime)
 void TTrain::updateVoltagesAndCurrents()
 {
 	// Ra 2014-09: napięcia i prądy muszą być ustalone najpierw, bo wysyłane są ewentualnie na PoKeys
-	if (controlled->EngineType != TEngineType::DieselElectric && controlled->EngineType != TEngineType::ElectricInductionMotor)
+	if (controlled->TractionPack())
+	{
+		fHVoltage = static_cast<float>(controlled->EnginePowerSourceVoltage());
+	}
+	else if (controlled->EngineType != TEngineType::DieselElectric && controlled->EngineType != TEngineType::ElectricInductionMotor)
 	{ // Ra 2014-09: czy taki rozdzia? ma sens?
 		fHVoltage = static_cast<float>(std::max(controlled->pantographCircuit.SupplyVoltage(),
 		                     controlled->GetTrainsetHighVoltage())); // Winger czy to nie jest zle?

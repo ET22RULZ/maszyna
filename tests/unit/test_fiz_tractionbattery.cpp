@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "doctest.h"
+#include "consist.h"
 #include "vehicle.h"
 #include "logcapture.h"
 
@@ -237,4 +238,263 @@ TEST_CASE("fiz traction battery: old sources and five or six column lists still 
 			CHECK(engine->EnginePowerSource.RAccumulator.RechargeSource == TPowerSource::Main);
 		}
 	}
+}
+
+namespace
+{
+using Mode = physics::StoragePort::Mode;
+
+test::definition epa42()
+{
+	return test::definition::source("docs/epa42_v1/epa42-test.fiz");
+}
+
+void closeBreaker(test::vehicle &engine)
+{
+	engine->BatterySwitch(true, range_t::local);
+	engine->CabActivisation();
+	engine.run(0.5);
+	REQUIRE(engine->MainSwitch(true, range_t::local));
+	REQUIRE(engine->lineBreaker.IsClosed());
+}
+} // namespace
+
+TEST_CASE("battery supply: starting EPA42 at zero on unelectrified track, without an artificial pantograph voltage")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	REQUIRE(engine->TractionPack() != nullptr);
+	CHECK(engine->EnginePowerSource.MaxVoltage == 720);
+	CHECK(engine->TractionBatteryConnection().mode == Mode::traction);
+	CHECK(engine->TractionBatteryConnection().sectionsInSeries == 1);
+	CHECK(engine->EnginePowerSourceVoltage() == doctest::Approx(180));
+	CHECK(engine->MainCircuitVoltage() == 0);
+	CHECK(engine->TractionMotorVoltage() == 0);
+	engine->BatterySwitch(false, range_t::local);
+	engine.run(0.2);
+	CHECK_FALSE(engine->lowVoltage.IsAvailable());
+	CHECK_FALSE(engine->MainSwitchCheck());
+	CHECK_FALSE(engine->lineBreaker.IsInitialised());
+	engine->BatterySwitch(true, range_t::local);
+	engine->CabActivisation();
+	engine.run(0.05);
+	CHECK_FALSE(engine->MainSwitchCheck());
+	engine.run(0.5);
+	REQUIRE(engine->lowVoltage.IsAvailable());
+	CHECK(engine->lowVoltage.Voltage24v() <= 24);
+	CHECK(engine->MainCtrlActualPos == 0);
+	CHECK(engine->EnginePowerSourceVoltage() == doctest::Approx(180));
+	CHECK(engine->MainCircuitVoltage() == 0);
+	CHECK(engine->TractionSupplyMinVoltage() == doctest::Approx(135));
+	REQUIRE(engine->MainSwitch(true, range_t::local));
+	engine.run(0.2);
+	CHECK(engine->lineBreaker.IsClosed());
+	CHECK(engine->MainCircuitPowered());
+	CHECK(engine->MainCircuitVoltage() == doctest::Approx(180));
+	CHECK(engine->EngineVoltage == 0);
+	CHECK(engine->TractionMotorVoltage() == 0);
+	CHECK_FALSE(engine->lineContactors.IsClosed());
+	CHECK(engine->Im == 0);
+	CHECK(engine->Itot == 0);
+	CHECK(engine->Ft() == 0);
+	CHECK(engine->pantographCircuit.SupplyVoltage() == 0);
+	CHECK(engine->CatenaryCurrent() == 0);
+	CHECK(engine->TractionPack()->StateOfCharge() == 1);
+	engine->BatterySwitch(false, range_t::local);
+	engine.run(0.2);
+	CHECK_FALSE(engine->lineBreaker.IsClosed());
+	CHECK_FALSE(engine->MainCircuitPowered());
+	CHECK(engine->MainCircuitVoltage() == 0);
+	CHECK(engine->EnginePowerSourceVoltage() == doctest::Approx(180));
+}
+
+TEST_CASE("battery supply: the actual camshaft selects the voltage, the reverser its sign and the contactors the motor")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	closeBreaker(engine);
+	REQUIRE(engine->DirectionForward());
+	engine.run(0.1);
+	CHECK(engine->EngineVoltage == doctest::Approx(180));
+	CHECK(engine->TractionMotorVoltage() == 0);
+	REQUIRE(engine->DirectionBackward());
+	REQUIRE(engine->DirectionBackward());
+	engine.run(0.1);
+	CHECK(engine->EngineVoltage == doctest::Approx(-180));
+	CHECK(engine->MainCircuitVoltage() == doctest::Approx(180));
+	CHECK(engine->TractionMotorVoltage() == 0);
+	engine->SetMainCtrlPos(11);
+	CHECK(engine->EnginePowerSourceVoltage() == doctest::Approx(180));
+
+	struct Position
+	{
+		int index;
+		double supply;
+		double motor;
+	};
+	for (auto const row : {Position{1, 180, 90}, Position{3, 360, 180}, Position{7, 720, 360},
+	                       Position{11, 720, 720}, Position{2, 360, 162}, Position{1, 180, 90}})
+	{
+		CAPTURE(row.index);
+		engine->MainCtrlActualPos = row.index;
+		engine->lineContactors.Open();
+		engine->VoltageRelaysCheck();
+		CHECK(engine->EnginePowerSourceVoltage() == doctest::Approx(row.supply));
+		CHECK(engine->MainCircuitVoltage() == doctest::Approx(row.supply));
+		CHECK(engine->TractionMotorVoltage() == 0);
+		CHECK(engine->TractionSupplyMinVoltage() == doctest::Approx(0.75 * row.supply));
+		engine->lineContactors.Close();
+		engine->Im = -300;
+		CHECK(engine->TractionMotorVoltage() == doctest::Approx(row.motor));
+	}
+	CHECK(engine->TractionPack()->StateOfCharge() == 1);
+	CHECK(engine->TractionPack()->Section(3).chargeAh == 760);
+	REQUIRE(engine->MainSwitch(false, range_t::local));
+	CHECK(engine->MainCircuitVoltage() == 0);
+	CHECK(engine->TractionMotorVoltage() == 0);
+	CHECK(engine->Im == 0);
+	CHECK_FALSE(engine->lineContactors.IsClosed());
+}
+
+TEST_CASE("battery supply: isolation and charging open the breaker and disconnect the motors immediately")
+{
+	for (auto const mode : {Mode::isolated, Mode::charging})
+	{
+		test::vehicle engine{epa42(), 0.0, "test", 1};
+		closeBreaker(engine);
+		engine->MainCtrlActualPos = 3;
+		engine->lineContactors.Close();
+		engine->Im = 100;
+		engine->Itot = 100;
+		REQUIRE(engine->SetTractionBatteryMode(mode));
+		CHECK_FALSE(engine->SetTractionBatteryMode(mode));
+		CHECK(engine->TractionBatteryConnection().mode == mode);
+		CHECK(engine->TractionBatteryConnection().sectionsInSeries == (mode == Mode::charging ? 4 : 0));
+		CHECK_FALSE(engine->lineBreaker.IsClosed());
+		CHECK_FALSE(engine->lineContactors.IsClosed());
+		CHECK_FALSE(engine->MainCircuitPowered());
+		CHECK(engine->Im == 0);
+		CHECK(engine->Itot == 0);
+		CHECK(engine->EnginePowerSourceVoltage() == 0);
+		CHECK(engine->MainCircuitVoltage() == 0);
+		CHECK(engine->TractionMotorVoltage() == 0);
+		engine.run(0.5);
+		CHECK_FALSE(engine->MainSwitch(true, range_t::local));
+		REQUIRE(engine->SetTractionBatteryMode(Mode::traction));
+		CHECK_FALSE(engine->MainSwitchCheck());
+		engine.run(0.5);
+		CHECK(engine->MainCtrlActualPos == 0);
+		CHECK_FALSE(engine->lineBreaker.IsClosed());
+		CHECK(engine->MainSwitch(true, range_t::local));
+		CHECK(engine->TractionPack()->StateOfCharge() == 1);
+	}
+}
+
+TEST_CASE("battery supply: a live high voltage coupling cannot energise or replace the pack")
+{
+	test::consist train;
+	auto &first{train.add(test::definition::load("wagon").set("BuffCoupl", "AllowedFlag", 47)).physics()};
+	auto &engine{train.add(batteryVehicle().set("BuffCoupl", "AllowedFlag", 47)).physics()};
+	train.add(test::definition::load("wagon").set("BuffCoupl", "AllowedFlag", 47));
+	auto &line{first.Couplers[VehicleEnd::rear].power_high};
+	line.is_live = true;
+	line.voltage = 3000;
+	REQUIRE(engine.GetTrainsetHighVoltage() == 3000);
+	engine.pantographCircuit.SetSupplyVoltage(3100);
+	engine.lowVoltage.SetSupply(24, false);
+	engine.LastSwitchingTime = 1;
+	engine.MainsCheck(0.1);
+	CHECK(engine.TractionSupplyVoltage() == doctest::Approx(184.5));
+	CHECK(engine.EnginePowerSourceVoltage() == doctest::Approx(184.5));
+	REQUIRE(engine.MainSwitch(true, range_t::local));
+	engine.Itot = 300;
+	engine.TotalCurrent = 8;
+	CHECK(engine.CatenaryCurrent() == 0);
+	CHECK(engine.LocalPowerVoltage(Coupling::highVoltage) == 0);
+	// The through cable still carries its own loads. No part of the 300 A of traction goes on it.
+	engine.PowerCouplersCheck(0.01, Coupling::highVoltage);
+	auto const &cable{engine.Couplers[VehicleEnd::rear].power_high};
+	REQUIRE(cable.is_live);
+	CHECK(cable.voltage == 3000);
+	CHECK(cable.current == doctest::Approx(8));
+	REQUIRE(engine.SetTractionBatteryMode(Mode::isolated));
+	engine.MainsCheck(0.5);
+	CHECK(engine.GetTrainsetHighVoltage() == 3000);
+	CHECK(engine.EnginePowerSourceVoltage() == 0);
+	CHECK(engine.TractionSupplyVoltage() == 0);
+	CHECK_FALSE(engine.MainSwitchCheck());
+}
+
+TEST_CASE("battery supply: the breaker and line contactors keep their own interlocks")
+{
+	test::vehicle engine{epa42(), 0.0, "test", 1};
+	engine->BatterySwitch(true, range_t::local);
+	engine->CabActivisation();
+	engine.run(0.5);
+	REQUIRE(engine->MainSwitchCheck());
+	engine->MainCtrlActualPos = 3;
+	CHECK_FALSE(engine->MainSwitchCheck());
+	engine->MainCtrlActualPos = 0;
+	engine->protection.UpdateGround(false);
+	CHECK_FALSE(engine->MainSwitchCheck());
+	engine->LowVoltagePowerCheck(0.01);
+	REQUIRE(engine->MainSwitch(true, range_t::local));
+	engine->brakes.cylinderPressure = 0;
+	engine->brakePipe.SetPressure(5.0);
+	CHECK_FALSE(engine->MotorConnectorsCheck());
+	REQUIRE(engine->DirectionForward());
+	engine->brakePipe.SetPressure(3.0);
+	CHECK_FALSE(engine->MotorConnectorsCheck());
+	CHECK(engine->protection.PressureSwitchTripped());
+	engine->brakePipe.SetPressure(5.0);
+	engine->lineContactors.ForceOpen(true);
+	CHECK_FALSE(engine->MotorConnectorsCheck());
+	engine->lineContactors.ForceOpen(false);
+	REQUIRE(engine->MotorConnectorsCheck());
+	engine->SetMainCtrlPos(1);
+	engine->AutoRelayCheck();
+	REQUIRE(engine->lineContactors.IsClosed());
+	CHECK(engine->TractionMotorVoltage() == doctest::Approx(90));
+	engine->lowVoltage.SetSupply(0, false);
+	engine->VoltageRelaysCheck();
+	CHECK_FALSE(engine->lineBreaker.IsClosed());
+	CHECK_FALSE(engine->lineContactors.IsClosed());
+	CHECK(engine->TractionMotorVoltage() == 0);
+}
+
+TEST_CASE("battery supply: empty or out-of-range sections inhibit the breaker even with low voltage control")
+{
+	for (auto const state : {"empty", "low", "high"})
+	{
+		CAPTURE(state);
+		auto definition{batteryVehicle()};
+		if (std::string_view{state} == "empty")
+			definition.set("Power", "AccuInitialSOC", 0.05);
+		else if (std::string_view{state} == "low")
+			definition.set("Power", "AccuMinV", 2.06).set("Power", "AccuResetV", 2.08);
+		else
+			definition.set("Power", "AccuMaxV", 2.01);
+		test::vehicle engine{definition};
+		engine->lowVoltage.SetSupply(24, true);
+		engine->LastSwitchingTime = 1;
+		engine->MainsCheck(0.1);
+		CHECK_FALSE(engine->MainSwitch(true, range_t::local));
+		CHECK_FALSE(engine->MainCircuitPowered());
+		CHECK(engine->EnginePowerSourceVoltage() == 0);
+		if (std::string_view{state} == "high")
+			CHECK_FALSE(engine->protection.OvervoltageHolds());
+		else
+			CHECK_FALSE(engine->protection.UndervoltageHolds());
+	}
+}
+
+TEST_CASE("battery supply: legacy accumulators keep their low voltage supply and substitute collector reading")
+{
+	auto definition{batteryVehicle()};
+	definition.remove("Power", "AccuModel").remove("AccuOCV").set("Power", "MaxVoltage", 720);
+	test::vehicle engine{definition};
+	engine->lowVoltage.SetSupply(24, false);
+	CHECK(engine->TractionPack() == nullptr);
+	CHECK_FALSE(engine->SetTractionBatteryMode(Mode::traction));
+	CHECK(engine->EnginePowerSourceVoltage() == 24);
+	CHECK(engine->NonCollectorVoltage() == doctest::Approx(684));
+	CHECK_FALSE(engine->MainSwitchCheck());
 }

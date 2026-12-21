@@ -327,8 +327,17 @@ std::shared_ptr<dictionary_source> TTrain::GetTrainState(dictionary_source const
 	dict->insert("odometer", occupied->DistCounter()); // distance run in the session, km
 	dict->insert("odometer_total", occupied->Odometer.km); // the vehicle's odometer, kept between the sessions
 	// electric current data
-	dict->insert("traction_voltage", std::abs(pantographUnit->pantographCircuit.SupplyVoltage()));
-	dict->insert("voltage", std::abs(controlled->EngineVoltage));
+	if (controlled->TractionPack())
+	{
+		dict->insert("traction_voltage", controlled->EnginePowerSourceVoltage());
+		dict->insert("voltage", controlled->MainCircuitVoltage());
+		dict->insert("traction_motor_voltage", controlled->TractionMotorVoltage());
+	}
+	else
+	{
+		dict->insert("traction_voltage", std::abs(pantographUnit->pantographCircuit.SupplyVoltage()));
+		dict->insert("voltage", std::abs(controlled->EngineVoltage));
+	}
 	dict->insert("im", std::abs(controlled->Im));
 	dict->insert("fuse", controlled->FuseFlag);
 	dict->insert("epfuse", occupied->EpFuse());

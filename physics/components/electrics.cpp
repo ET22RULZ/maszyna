@@ -50,8 +50,11 @@ physics::PantographAirSupply physics::Vehicle::PantographAirSupplyNow() const
 	supply.multipleUnit = trainType == train_type::emu;
 	supply.mainReservoirPressure = mainPipe.Pressure();
 	supply.controlReservoirPressure = brakes.controlReservoirPressure;
-	supply.maxPressure = EnginePowerSource.CollectorParameters.MaxPress;
-	supply.minPressure = EnginePowerSource.CollectorParameters.MinPress;
+	if (supply.collectors)
+	{
+		supply.maxPressure = EnginePowerSource.CollectorParameters.MaxPress;
+		supply.minPressure = EnginePowerSource.CollectorParameters.MinPress;
+	}
 	return supply;
 }
 
@@ -215,6 +218,82 @@ double physics::Vehicle::BatteryDrainSwitchedOff(double dt) const
 	return sn1 + sn2 + sn3 + sn4 + sn5;
 }
 
+// The battery selector (PA) is local to the traction pack. Its charging position
+// puts all sections in series on the charging terminals, away from the breaker.
+physics::StoragePort::Connection physics::Vehicle::TractionBatteryConnection() const
+{
+	if (!tractionBattery || tractionBatteryMode == StoragePort::Mode::isolated)
+		return {};
+	if (tractionBatteryMode == StoragePort::Mode::charging)
+		return {tractionBatteryMode, tractionBattery->SectionCount()};
+	if (MainCtrlActualPos < 0 || MainCtrlActualPos > RlistSize || MainCtrlActualPos > ResArraySize)
+		return {};
+	return {tractionBatteryMode, RList[MainCtrlActualPos].sectionsInSeries};
+}
+
+bool physics::Vehicle::SetTractionBatteryMode(StoragePort::Mode const mode)
+{
+	if (!tractionBattery || mode == tractionBatteryMode)
+		return false;
+	tractionBatteryMode = mode;
+	CheckTractionBatteryRelays();
+	return true;
+}
+
+namespace
+{
+struct BatteryFeed
+{
+	double voltage{};
+	bool aboveMinimum{};
+	bool belowMaximum{true};
+};
+
+// Evaluate at zero current and zero elapsed time. This describes the actual
+// connection even on the first frame after a camshaft change, without drawing
+// charge. A string's total alone can hide a section outside its limits.
+BatteryFeed batteryFeed(physics::Vehicle const &vehicle)
+{
+	auto const connection{vehicle.TractionBatteryConnection()};
+	if (connection.mode != physics::StoragePort::Mode::traction)
+		return {};
+	auto const &pack{*vehicle.TractionPack()};
+	// Reuse the two vectors across voltage queries. Evaluate overwrites the
+	// readings on every call, even when the previous call was for another pack.
+	thread_local physics::StoragePort::Result sample;
+	if (!pack.Evaluate({connection, 0, 0}, sample))
+		return {};
+
+	auto const &config{pack.config};
+	auto const minimum{config.minCellVoltage * config.cellsPerSection};
+	auto const maximum{config.maxCellVoltage * config.cellsPerSection};
+	BatteryFeed feed;
+	feed.aboveMinimum = pack.CanSupply(connection);
+	for (auto const &section : sample.point.sections)
+	{
+		feed.aboveMinimum &= section.terminalVoltage >= minimum;
+		feed.belowMaximum &= section.terminalVoltage <= maximum;
+	}
+	if (feed.aboveMinimum && feed.belowMaximum)
+		feed.voltage = sample.source.noLoadVoltage;
+	return feed;
+}
+} // namespace
+
+bool physics::Vehicle::CheckTractionBatteryRelays()
+{
+	if (!tractionBattery)
+		return false;
+	auto const feed{batteryFeed(*this)};
+	protection.SetVoltageRelays(feed.aboveMinimum, feed.belowMaximum);
+	if (feed.voltage > 0 && lowVoltage.IsAvailable())
+		return true;
+	if (MainSwitch(false, range_t::local))
+		RaiseEventFlag();
+	lineBreaker.UpdateInitialisation(false, 0);
+	return false;
+}
+
 void physics::Vehicle::MainsCheck(double const Deltatime)
 {
 
@@ -246,8 +325,10 @@ void physics::Vehicle::MainsCheck(double const Deltatime)
 	}
 	// a line breaker closed ahead of the pantographs gets ready on the low voltage circuits; then the optional automatic circuit
 	// start, once the circuit is initialised
-	if (auto const maincircuitpowersupply{std::abs(localvoltage) > 0.1 || GetTrainsetHighVoltage() > 0.1 || (lineBreaker.config.pantographsRequireIt && (lowVoltage.Is24vAvailable() || lowVoltage.Is110vAvailable()))};
-	    lineBreaker.UpdateInitialisation(maincircuitpowersupply, Deltatime) && lineBreaker.config.start != start_t::manual && false == (lineBreaker.IsClosed() || diesel.startupRequested))
+	auto const supplied{tractionBattery ? CheckTractionBatteryRelays()
+	                                    : std::abs(localvoltage) > 0.1 || GetTrainsetHighVoltage() > 0.1 ||
+	                                          (lineBreaker.config.pantographsRequireIt && lowVoltage.IsAvailable())};
+	if (lineBreaker.UpdateInitialisation(supplied, Deltatime) && lineBreaker.config.start != start_t::manual && false == (lineBreaker.IsClosed() || diesel.startupRequested))
 	{
 		MainSwitch(true);
 	}
@@ -339,7 +420,7 @@ double physics::Vehicle::LocalPowerVoltage(Coupling const kind)
 			{
 				// HACK: main circuit can be fed through couplers, so we explicitly check pantograph supply here
 				// (or the genset's, where the traction selector of a dual-mode vehicle is on it)
-				localvoltage = MainCircuitPowered() ? TractionSourceVoltage() : 0.0;
+				localvoltage = !tractionBattery && MainCircuitPowered() ? TractionSourceVoltage() : 0.0;
 				break;
 			}
 			default:
@@ -507,7 +588,7 @@ void physics::Vehicle::PowerCouplersCurrent(Coupling const kind, bool const loca
 
 		auto const &connectedothercoupler{thiscoupler.Connected->Couplers[Opposite(thiscoupler.ConnectedEnd())]};
 		auto const *connectedothercoupling = connectedothercoupler.power(kind);
-		auto const extracurrent = kind == Coupling::highVoltage ? std::abs(Itot) * IsVehicleEIMBrakingFactor() : 0.0;
+		auto const extracurrent = kind == Coupling::highVoltage && !tractionBattery ? std::abs(Itot) * IsVehicleEIMBrakingFactor() : 0.0;
 
 		if (false == localpowersource)
 		{
@@ -953,6 +1034,14 @@ void physics::Vehicle::MainSwitch_(bool const State)
 		else
 		{
 			lineBreaker.Open();
+			if (tractionBattery)
+			{
+				lineContactors.Open();
+				EngineVoltage = 0;
+				Im = 0;
+				Itot = 0;
+				EnginePower = 0;
+			}
 			// potentially knock out the pumps if their switch doesn't force them on
 			WaterPump.is_active &= WaterPump.is_enabled;
 			FuelPump.is_active &= FuelPump.is_enabled;
@@ -1092,22 +1181,32 @@ bool physics::Vehicle::GensetFuel(double const Litres)
 	return true;
 }
 
-// the voltage of the vehicle's own source the traction selector picks: the catenary through the pantographs, or the
-// genset of a dual-mode vehicle
+// Supply before the line breaker. The battery connections are separate from the train's high voltage line.
 double physics::Vehicle::TractionSourceVoltage() const
 {
+	if (tractionBattery)
+		return batteryFeed(*this).voltage;
 	return GensetSelected() ? Genset.voltage : pantographCircuit.SupplyVoltage();
 }
 
 // the voltage the traction circuit gets: from the vehicle's own source, or through the train's high voltage line
 double physics::Vehicle::TractionSupplyVoltage() const
 {
+	if (tractionBattery)
+		return TractionSourceVoltage();
 	return std::max(GetTrainsetHighVoltage(), TractionSourceVoltage());
 }
 
 // below it the undervoltage trip opens the line breaker
 double physics::Vehicle::TractionSupplyMinVoltage() const
 {
+	if (tractionBattery)
+	{
+		auto const connection{TractionBatteryConnection()};
+		if (connection.mode != StoragePort::Mode::traction)
+			return 0;
+		return tractionBattery->config.minCellVoltage * tractionBattery->config.cellsPerSection * connection.sectionsInSeries;
+	}
 	return GensetSelected() ? 0.5 * Genset.voltage_nominal : EnginePowerSource.CollectorParameters.MinV;
 }
 
@@ -1123,6 +1222,8 @@ double physics::Vehicle::GensetTractionPowerLimit() const
 // fed straight from the pantographs is left
 double physics::Vehicle::CatenaryCurrent() const
 {
+	if (tractionBattery)
+		return 0;
 	if (GensetSelected())
 	{
 		return HeatingPowerSource.SourceType == TPowerSource::CurrentCollector ? TotalCurrent : 0.0;
@@ -1134,17 +1235,40 @@ double physics::Vehicle::CatenaryCurrent() const
 double physics::Vehicle::EnginePowerSourceVoltage() const
 {
 
-	if (EnginePowerSource.SourceType == TPowerSource::CurrentCollector)
+	if (tractionBattery || EnginePowerSource.SourceType == TPowerSource::CurrentCollector)
 		return TractionSupplyVoltage();
 	if (EnginePowerSource.SourceType == TPowerSource::Accumulator)
 		return lowVoltage.Voltage24v();
 	return 0.0;
 }
 
+double physics::Vehicle::NonCollectorVoltage() const
+{
+	return tractionBattery ? 0.0 : 0.95 * EnginePowerSource.MaxVoltage;
+}
+
+double physics::Vehicle::MainCircuitVoltage() const
+{
+	return lineBreaker.IsClosed() ? EnginePowerSourceVoltage() : 0.0;
+}
+
+double physics::Vehicle::TractionMotorVoltage() const
+{
+	if (EngineType != TEngineType::ElectricSeriesMotor || !lineContactors.IsClosed() || DirActive == 0 ||
+	    MainCtrlActualPos < 0 || MainCtrlActualPos > RlistSize || MainCtrlActualPos > ResArraySize)
+		return 0;
+	auto const &row{RList[MainCtrlActualPos]};
+	if (row.Mn <= 0 || row.Bn <= 0)
+		return 0;
+	return std::max(0.0, MainCircuitVoltage() - std::abs(Im) * (row.R + CircuitRes)) / row.Mn;
+}
+
 // whether the main circuit feeds what runs on it: the converter, a compressor, the heating, the motor and resistor
 // blowers, the traction motors
 bool physics::Vehicle::MainCircuitPowered() const
 {
+	if (tractionBattery)
+		return lowVoltage.IsAvailable() && MainCircuitVoltage() > 0;
 	if (false == lineBreaker.IsClosed())
 	{
 		return false;

@@ -696,6 +696,9 @@ class Vehicle
 
 	LowVoltageSupply lowVoltage; // the battery and the low voltage circuits (physics/components/lowvoltage.h)
 	TractionBattery const *TractionPack() const { return tractionBattery ? &*tractionBattery : nullptr; }
+	StoragePort::Connection TractionBatteryConnection() const;
+	bool SetTractionBatteryMode(StoragePort::Mode mode);
+	bool CheckTractionBatteryRelays();
 	TrainHeating trainHeating;
 	LineBreaker lineBreaker; // the main circuit (physics/components/maincircuit.h)
 	LineContactors lineContactors;
@@ -1807,6 +1810,9 @@ class Vehicle
 	bool HeatingSwitch(bool const State, range_t const Notify = range_t::consist);
 	void HeatingSwitch_(bool const State);
 	double EnginePowerSourceVoltage() const; // returns voltage of defined main engine power source
+	double MainCircuitVoltage() const; // after the line breaker, before the reverser
+	double TractionMotorVoltage() const; // across one series motor, after the starting resistors
+	double NonCollectorVoltage() const; // substitute pantograph reading for vehicles without collectors
 	bool TractionModeSwitch(traction_mode const Mode, range_t const Notify = range_t::consist); // traction selector of a dual-mode vehicle
 	bool GensetSwitch(bool const State, range_t const Notify = range_t::consist); // genset start/stop request
 	bool GensetFuel(double const Litres); // the fuel in the tank of the genset, from a scenery; false without a tank
@@ -2006,6 +2012,7 @@ class Vehicle
   private:
 	// the state and the definition no code outside the vehicle uses
 	std::optional<TractionBattery> tractionBattery;
+	StoragePort::Mode tractionBatteryMode{StoragePort::Mode::isolated};
 	// what a governor with steps of the fill goes by (DieselElectricGovernedRevolutions())
 	int dieselGovernorPosition() const;
 	// the engine held at the revolutions of no power whatever the controller says

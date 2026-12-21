@@ -256,7 +256,7 @@ double vehicle::move(track const &Track, double Dt, TLocation const &Location, d
 	physics.pantographCircuit.SetRearVoltage(physics.pantographs[VehicleEnd::rear].is_active ? Track.voltage : 0.0);
 	TTractionParam traction;
 	traction.TractionVoltage =
-	    physics.EnginePowerSource.SourceType == TPowerSource::CurrentCollector ? std::max(std::abs(physics.pantographCircuit.RearVoltage()), std::abs(physics.pantographCircuit.FrontVoltage())) : 0.95 * physics.EnginePowerSource.MaxVoltage;
+	    physics.EnginePowerSource.SourceType == TPowerSource::CurrentCollector ? std::max(std::abs(physics.pantographCircuit.RearVoltage()), std::abs(physics.pantographCircuit.FrontVoltage())) : physics.NonCollectorVoltage();
 	traction.TractionFreq = 0;
 	traction.TractionMaxCurrent = 7500;
 	traction.TractionResistivity = 0.3;

@@ -540,7 +540,7 @@ void TDynamicObject::updateTractionVoltage( double const dt1 )
         }
     }
     else {
-        tmpTraction.TractionVoltage = 0.95 * physics->EnginePowerSource.MaxVoltage;
+        tmpTraction.TractionVoltage = physics->NonCollectorVoltage();
     }
     tmpTraction.TractionFreq = 0;
     tmpTraction.TractionMaxCurrent = 7500; // Ra: chyba za dużo? powinno wywalać przy 1500

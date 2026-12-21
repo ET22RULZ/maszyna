@@ -1,4 +1,4 @@
-// EPA42. Parser and setup fixture only. The series motor drive does not draw from this pack yet.
+// EPA42. Main circuit test fixture. Voltage is at no load until the battery and motor currents are solved together.
 // The proposed rebuild of the SP42, topic 3252/17 (1976), pp. 52-53, fig. 2:
 // two 170 kW LSa-430 motors, four equal sections sharing 360 TS8u cells, 760 Ah per series string.
 // The dimensions, brakes and couplers below are placeholders from tests/unit/data/wagon.json.
@@ -7,14 +7,16 @@ Dimensions: L=26.8 H=4.7 W=2.88 Cx=0.15
 Wheels: D=1.100 Tw=1.435 Axle=Bo'2' Ad=2.5 Bd=19.5 Rmin=80 BearingType=Roll
 Brake: BrakeValve=KE NBpA=6 MBF=15 MaxBP=3.8 TareMaxBP=2.3 BCN=12 BCR=0.127 BCD=0.04 BCM=1.5 BCS=0.9 BSA=0 BM=Disk1 BVV=125
 BuffCoupl. CType=Screw kB=9200 DmaxB=0.11 FmaxB=600 kC=4800 DmaxC=0.1 FmaxC=850 beta=0.58 AllowedFlag=115
-Cntrl. BrakeSystem=Pneumatic LocalBrake=ManualBrake BrakeDelays=P MaxBPMass=63 MCPN=14 SCIM=1
+Cntrl. BrakeSystem=Pneumatic LocalBrake=ManualBrake BrakeDelays=P MaxBPMass=63 MCPN=14 SCIM=1 Camshaft=Yes GroundRelayStart=Automatic MainStart=Manual MainInitTime=0.1
+// Separate 24 V control battery and relay settings for tests only. PA starts in traction, breaker open.
+Light: LMaxVoltage=24
 
 // Only AccuModel=LeadAcid on the engine supply enables the model. Cap is in Ah per section.
 // The following are synthetic values for tests. R0 and Rp in ohms per cell, Tau in seconds.
 // Voltage limits are V/cell, currents A/section, overload time in seconds. SOC and charge efficiency are fractions.
 // Omitted AccuMinSOC, AccuMaxSOC, AccuTemperature, AccuChargeI and AccuChargeEfficiency default to 0, 1, 20 C, 0 A and 1.
 // AccuSections is a positive 16-bit count. AccuInitialSOC sets the initial charge of every section.
-Power: EnginePower=Accumulator Cap=760 AccuModel=LeadAcid AccuSections=4 CellsPerSection=90 AccuR0=0.00022222222222222223 AccuRp=0.00011111111111111112 AccuTau=20 AccuMinV=1.5 AccuResetV=1.8 AccuMaxV=2.5 AccuContinuousI=800 AccuPeakI=1200 AccuOverloadTime=5 AccuChargeI=150 AccuChargeEfficiency=0.9 AccuMinSOC=0 AccuResetSOC=0.05 AccuMaxSOC=1 AccuInitialSOC=1 AccuTemperature=20
+Power: EnginePower=Accumulator MaxVoltage=720 Cap=760 AccuModel=LeadAcid AccuSections=4 CellsPerSection=90 AccuR0=0.00022222222222222223 AccuRp=0.00011111111111111112 AccuTau=20 AccuMinV=1.5 AccuResetV=1.8 AccuMaxV=2.5 AccuContinuousI=800 AccuPeakI=1200 AccuOverloadTime=5 AccuChargeI=150 AccuChargeEfficiency=0.9 AccuMinSOC=0 AccuResetSOC=0.05 AccuMaxSOC=1 AccuInitialSOC=1 AccuTemperature=20
 
 // SOC from 0 to 1 in increasing order and open circuit volts per cell in nondecreasing order.
 AccuOCV:

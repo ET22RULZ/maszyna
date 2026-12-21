@@ -254,10 +254,19 @@ public:
 	}
 	bool MainsPowerAvailable(physics::Vehicle const &vehicle) const override
 	{
+		// 4P can be ready at one quarter of the voltage of 4S. The pack
+		// checks the individual sections, independent of the wire threshold.
+		if (vehicle.TractionPack())
+			return vehicle.lowVoltage.IsAvailable() && vehicle.EnginePowerSourceVoltage() > 0;
 		return linePowerAvailable(vehicle);
 	}
 	void CheckVoltageRelays(physics::Vehicle &vehicle) const override
 	{
+		if (vehicle.TractionPack())
+		{
+			vehicle.CheckTractionBatteryRelays();
+			return;
+		}
 		// update the state of voltage relays
 		auto const voltage{std::max(vehicle.GetTrainsetHighVoltage(), vehicle.pantographCircuit.SupplyVoltage())};
 		// where the line breaker holds without voltage (closed ahead of the pantographs) the undervoltage relay opens the
@@ -286,9 +295,8 @@ public:
 	void UpdateEngineVoltage(physics::Vehicle &vehicle, double const dt) const override
 	{
 		vehicle.lineContactors.AdvanceSwitchTimer(dt);
-		// potem ulepszyc! pantogtrafy!
 		// Ra 2014-03: uwzględnienie kierunku jazdy w napięciu na silnikach, a powinien być zdefiniowany nawrotnik
-		vehicle.EngineVoltage = vehicle.lineBreaker.IsClosed() ? vehicle.EnginePowerSourceVoltage() : 0.0;
+		vehicle.EngineVoltage = vehicle.MainCircuitVoltage();
 		if (vehicle.CabActive == 0)
 		{
 			vehicle.EngineVoltage *= vehicle.DirActive;
