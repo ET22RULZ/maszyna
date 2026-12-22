@@ -86,3 +86,41 @@ interval. Im is current through one motor. Ibat feeds all parallel motor branche
 Q1 through Q4 follow the physical sections through contactor changes. The trip
 codes follow StoragePort::Trip, with zero meaning no trip. Section numbers start
 at one, with zero meaning none. Motor overload is reported separately.
+
+## Five-kilometre verification runs
+
+Use the stage 6 automatic definition unchanged. From a writable output directory run
+the following with a build of eu07_unit_tests. The route experiments are opt-in
+because they replay an entire consist to locate the braking point and write CSVs.
+
+```sh
+/path/to/eu07_unit_tests --no-skip --test-case="EPA42 route:*"
+```
+
+The four-coach run comes first in source order. The other cases use two, three,
+five and six coaches. For each train this writes or replaces epa42-5km-N.csv.
+No timetable, reference speed, acceleration or energy is fed into the test.
+
+* Each loaded coach is a 52 t proxy. The 102A dimensions (24.210 × 2.932 ×
+  3.980 m) come from the [museum record for Bh 50 51 29-19 213-2](https://muzeumkolejnictwa.pl/wp-content/uploads/2023/03/Oferta-sprzedazy-Wagonu-osobowego-typu-RYFLAK.pdf).
+  Running gear, drag, couplers and the ESt4 brake are from the repository's
+  11xa_v2/93a. The brake pipe and screw couplers connect the consist.
+* Level, straight track, no wire, friction input 0.15, steps of 10 ms. Start
+  with released brakes, 8 bar in the main reservoir and 5 bar in the pipe.
+  The preparation holds are released before the run. The pack starts full at
+  20 °C. Only traction current is drawn from it. The reported electrical
+  energy is the integral at its terminals, including starting resistors.
+* Command 14 from rest. Command zero halfway along the route. Record separately
+  when motor current reaches zero. Apply the full service brake. On replay,
+  move only the brake command by the remaining distance to the 5 km marker
+  until the train stops within 0.5 m. No part of the driver uses the published
+  trip times or energy, and no vehicle or relay settings are changed.
+* The published time comparison excludes dwell. Start at the first step of
+  motion (lead speed above 0.00001 m/s). Stop at the first of 100 consecutive
+  steps with all vehicle speeds below 0.001 m/s. The trace clock starts with
+  the handle command, so exclude the initial relay delay and the confirmation
+  interval. Use step_start_m for command locations and s_m for the end of the
+  interval. Actual is the camshaft position used to compute force, notch_end
+  is its value following the movement. int_kWh is integrated every step even
+  where the output is decimated. Times and energies in the 1976 paper
+  (topic 3252/17, p. 53, table and figure 3) are independent comparisons.
