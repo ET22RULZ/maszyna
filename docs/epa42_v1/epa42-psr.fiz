@@ -1,0 +1,70 @@
+// EPA42. Automatic starting test. The requested notch is the upper limit for the camshaft.
+// The proposed rebuild of the SP42, topic 3252/17 (1976), pp. 52-53, fig. 2:
+// two 170 kW LSa-430 motors, four equal sections sharing 360 TS8u cells, 760 Ah per series string.
+// Chassis, brakes, control timing, couplers, safety and lights from 6d.fiz.inc (Cooleyorz, youBy, matfre96).
+// p1 = 64 t including the pack. p2 = 4.0 bar as in the repository's sm42_v1/6d1 reference.
+// Long hood at end 0. Only axles 3 and 4 under the short hood have traction motors.
+Param. Category=train M=64000 Mred=10000 Vmax=90 PWR=340 SandCap=300
+Dimensions: L=14.24 H=4.285 W=3.170 Cx=0.2
+Wheels: D=1.100 AIM=4000 Tw=1.435 Axle=2'Bo' AdhesionModel=Polach Ad=2.6 Bd=7.524 Rmin=80
+Brake: BrakeValve=LSt NBpA=4 MBF=85.0 MaxBP=4.0 MaxASBP=1.8 BCN=4 BCR=0.1143 BCD=0.05 BCM=6.68 HiPP=5.0 LoPP=3.5 Vv=0.8 MinCP=7.0 MaxCP=8.0 CompressorSpeed=0.057 CompressorPower=Engine BVV=200 BRE=0.85
+BuffCoupl. ControlType=sm42 CType=Screw kB=9200 DmaxB=0.15 FmaxB=740 kC=4800 DmaxC=0.15 FmaxC=780 beta=0.58 AllowedFlag=39
+Cntrl. BrakeSystem=Pneumatic BCPN=6 BDelay1=15 BDelay2=3 BDelay3=36 BDelay4=22 ASB=Manual LocalBrake=PneumaticBrake MCPN=14 SCIM=1 Camshaft=Yes GroundRelayStart=Automatic MainStart=Manual MainInitTime=0.1 AutoRelay=Yes BackwardsBranchesAllowed=2 IniCDelay=0.5 SCDelay=0.1 BrakeDelays=GP BrakeHandle=FV4a LocBrakeHandle=FD1 ManualBrake=Yes ConverterStart=Automatic
+-1 0.7 	-1	15 Pneumatic
+ 0 0.5	-1	9  Pneumatic
+ 1 0.45	-1	9  Pneumatic
+ 2 0.41	-1	9  Pneumatic
+ 3 0.38	-1	9  Pneumatic
+ 4 0.34	-1	9  Pneumatic
+ 5 0.28	-1	9  Pneumatic
+ 6 0	-1	15 Pneumatic
+
+Security: AwareSystem=Active AwareMinSpeed=0.0 AwareDelay=60 SoundSignalDelay=2.5 MaxHoldTime=1.0 EmergencyBrakeDelay=2.5 RadioStop=Yes AwareOffInShuntMode=Yes
+
+Light: Light=Generator LGeneratorEngine=ElectricSeriesMotor LMaxVoltage=110 LMaxCurrent=91
+
+// Only AccuModel=LeadAcid on the engine supply enables the model. Cap is in Ah per section.
+// The following are synthetic values for tests. R0 and Rp in ohms per cell, Tau in seconds.
+// Voltage limits are V/cell, currents A/section, overload time in seconds. SOC and charge efficiency are fractions.
+// Omitted AccuMinSOC, AccuMaxSOC, AccuTemperature, AccuChargeI and AccuChargeEfficiency default to 0, 1, 20 C, 0 A and 1.
+// AccuSections is a positive 16-bit count. AccuInitialSOC sets the initial charge of every section.
+Power: EnginePower=Accumulator MaxVoltage=720 Cap=760 AccuModel=LeadAcid AccuSections=4 CellsPerSection=90 AccuR0=0.00022222222222222223 AccuRp=0.00011111111111111112 AccuTau=20 AccuMinV=1.5 AccuResetV=1.8 AccuMaxV=2.5 AccuContinuousI=800 AccuPeakI=1200 AccuOverloadTime=5 AccuChargeI=150 AccuChargeEfficiency=0.9 AccuMinSOC=0 AccuResetSOC=0.05 AccuMaxSOC=1 AccuInitialSOC=1 AccuTemperature=20
+
+// Test slope for unequal states of charge only. At full charge the manual fixture also has 2 V/cell.
+AccuOCV:
+0 1.90
+1 2.00
+END-OCV
+
+// First fit for one LSa-430. Intermediate fields (71.5 and 45 percent) are estimates.
+// Test limits only, TransEff defaults to 1 as in 6d.fiz.inc.
+Engine: EngineType=ElectricSeriesMotor Trans=17:75 WindingRes=0.1953 nmax=3000
+Circuit: CircuitRes=0 IminLo=150 IminHi=150 ImaxLo=540 ImaxHi=540
+MotorParamTable0:
+0  20.0237   156.957  0.0000  129.5567   158.615  0.0000  0
+1  21.8211   288.732  0.0000  140.8378   293.822  0.0000  0
+2  26.7900   653.025  0.0000  171.7368   664.152  0.0000  0
+3  41.5797  1737.335  0.0000  261.2790  1737.335  0.0000  0
+END-MPT
+
+// Relay R Bn Mn AutoSwitch ScndAct Ns
+// Size is the last position. Ns counts sections in series, Bn branches of Mn motors each.
+// PSR senses one motor (S2). Advance from 1 through 13 only below 150 A, in either direction.
+// SO7/SO8 open on 4, SO1 through SO6 open on 5. SR1/SR2 close together on 8.
+RList: Size=14
+ 0  0.00  0  0  0  0  1
+ 1  0.00  1  2  1  0  1
+ 2  0.12  1  2  1  0  2
+ 3  0.00  1  2  1  0  2
+ 4  0.72  1  2  1  0  4
+ 5  0.84  1  2  1  0  4
+ 6  0.12  1  2  1  0  4
+ 7  0.00  1  2  1  0  4
+ 8  0.72  2  1  1  0  4
+ 9  0.42  2  1  1  0  4
+10  0.24  2  1  1  0  4
+11  0.00  2  1  1  0  4
+12  0.00  2  1  1  1  4
+13  0.00  2  1  1  2  4
+14  0.00  2  1  0  3  4
+END-RL

@@ -2,6 +2,7 @@
 #include "doctest.h"
 #include "vehicle.h"
 #include "physics/brakes.h"
+#include "simulation/simulationsnapshot.h"
 
 #include <algorithm>
 #include <array>
@@ -369,4 +370,236 @@ TEST_CASE("EPA42: manual start on a slippery rail limits the force transmitted a
 	CHECK(spun);
 	CHECK(cab.Vel > 0);
 	CHECK(cab.lineBreaker.IsClosed());
+}
+
+namespace
+{
+test::definition automaticLocomotive()
+{
+	return test::definition::source("docs/epa42_v1/epa42-psr.fiz");
+}
+
+// Use the save format to start the same locomotive with a different charge in each
+// physical section. The ordinary air preparation then settles the open-circuit readings.
+void initialCharge(test::vehicle &engine, std::array<double, 4> const &soc)
+{
+	namespace snap = simulation::snapshot;
+	snap::document file;
+	auto &record{file.add("vehicle", "test")};
+	engine->SnapshotSave(record);
+	auto sections{snap::text_numbers(record.text("packsections"))};
+	REQUIRE(sections.size() == 7 * soc.size());
+	for (std::size_t i = 0; i < soc.size(); ++i)
+		sections[7 * i] = engine->TractionPack()->config.capacityAh * soc[i];
+	record.set("packsections", snap::numbers_text(sections));
+	engine->SnapshotLoad(record);
+	for (std::size_t i = 0; i < soc.size(); ++i)
+		REQUIRE(engine->TractionPack()->Section(i).chargeAh == doctest::Approx(760 * soc[i]));
+}
+} // namespace
+
+TEST_CASE("EPA42: PSR senses the magnitude of S2 current with a strict 150 A threshold")
+{
+	test::vehicle engine{automaticLocomotive(), 0.0, "test", 1};
+	prepare(engine);
+	auto &cab{engine.physics()};
+	REQUIRE(cab.AutoRelayFlag());
+	CHECK(cab.IminLo == 150);
+	CHECK(cab.IminHi == 150);
+	CHECK(cab.Imin() == 150);
+	CHECK(cab.ImaxLo() == 540);
+	CHECK(cab.ImaxHi() == 540);
+	CHECK(cab.BackwardsBranchesAllowed == 2);
+	REQUIRE(cab.RlistSize == 14);
+	for (int pos = 1; pos <= 14; ++pos)
+	{
+		auto const &row{cab.RList[pos]};
+		CHECK(row.Relay == pos);
+		CHECK(row.AutoSwitch == (pos < 14));
+		CHECK(row.ScndAct == std::max(0, pos - 11));
+	}
+	firstNotch(engine);
+	REQUIRE(cab.IncMainCtrl(1));
+	cab.Im = 149.99;
+	CHECK_FALSE(cab.AutoRelayCheck());
+	cab.lineContactors.AdvanceSwitchTimer(0.11);
+	for (auto const amps : {-151., -150., 150., 151.})
+	{
+		cab.Im = amps;
+		CHECK_FALSE(cab.AutoRelayCheck());
+		CHECK(cab.MainCtrlActualPos == 1);
+	}
+	cab.Im = -149.99;
+	REQUIRE(cab.AutoRelayCheck());
+	CHECK(cab.MainCtrlActualPos == 2);
+	cab.lineContactors.AdvanceSwitchTimer(1);
+	CHECK_FALSE(cab.AutoRelayCheck()); // at the requested notch
+	REQUIRE(cab.IncMainCtrl(1));
+	cab.lineContactors.ForceOpen(true);
+	cab.lineContactors.AdvanceSwitchTimer(1);
+	cab.AutoRelayCheck();
+	CHECK_FALSE(cab.lineContactors.IsClosed());
+	CHECK(cab.MainCtrlActualPos < 3);
+}
+
+TEST_CASE("EPA42: ideal diode paths with a half-charged SBA4")
+{
+	test::vehicle engine{automaticLocomotive()};
+	initialCharge(engine, {1, 1, 1, 0.5});
+	auto const &pack{*engine->TractionPack()};
+	// Equal resistances of 20 milliohm per section. At 4P, DA4 blocks SBA4
+	// below 675 A total. At 2S2P, DA2 blocks the lower pair below 112.5 A.
+	// In 4S, all the diodes between sections block and the same current flows in each.
+	struct Point
+	{
+		int series;
+		double current;
+		double voltage;
+		std::array<double, 4> amps;
+	};
+	for (auto const &point : {Point{1, 300, 178, {100, 100, 100, 0}}, Point{1, 900, 174.375, {281.25, 281.25, 281.25, 56.25}},
+	                          Point{2, 100, 356, {100, 100, 0, 0}}, Point{2, 300, 351.75, {206.25, 206.25, 93.75, 93.75}},
+	                          Point{4, 300, 691.5, {300, 300, 300, 300}}})
+	{
+		CAPTURE(point.series);
+		CAPTURE(point.current);
+		physics::StoragePort::Result trial;
+		REQUIRE(pack.Evaluate({{physics::StoragePort::Mode::traction, point.series}, point.current, 0.01}, trial));
+		REQUIRE(trial.trip == physics::StoragePort::Trip::none);
+		CHECK(trial.point.voltage == doctest::Approx(point.voltage));
+		for (std::size_t i = 0; i < point.amps.size(); ++i)
+			CHECK(trial.point.sections[i].current == doctest::Approx(point.amps[i]));
+	}
+}
+
+TEST_CASE("EPA42: PSR steps to the requested notch through all four battery and motor circuits")
+{
+	struct Run
+	{
+		char const *filename;
+		bool reverse;
+		std::array<double, 4> soc;
+	};
+	for (auto const &run : {Run{"psr-full.csv", false, {1, 1, 1, 1}}, Run{"psr-partial.csv", false, {0.6, 0.6, 0.6, 0.6}},
+	                        Run{"psr-weak.csv", false, {0.6, 0.6, 0.6, 0.3}}, Run{"psr-reverse.csv", true, {1, 1, 1, 1}}})
+	{
+		CAPTURE(run.filename);
+		test::vehicle engine{automaticLocomotive(), 0.0, "test", 1};
+		initialCharge(engine, run.soc);
+		prepare(engine, run.reverse);
+		auto &cab{engine.physics()};
+		auto const &pack{*cab.TractionPack()};
+		std::ofstream trace;
+		openTrace(trace, run.filename);
+		// Wind the handle to 14 before the first movement of the camshaft.
+		for (int n = 0; n < 14; ++n)
+			REQUIRE(cab.IncMainCtrl(1));
+		REQUIRE(cab.MainCtrlActualPos == 0);
+		int reached{0}, changedAt{0};
+		double previousMotor{}, previousPack{};
+		for (int i = 0; i < 18000; ++i)
+		{
+			if (cab.SecuritySystem.is_blinking())
+				cab.SecuritySystemReset();
+			engine.begin_step();
+			engine.forces(0.01);
+			if (trace.is_open())
+				traceStep(trace, cab, 0.01 * i, "psr");
+			REQUIRE(cab.lineBreaker.IsClosed());
+			REQUIRE(cab.MainCtrlPos() == 14);
+			auto const motor{std::abs(cab.Im)};
+			if (cab.MainCtrlActualPos != reached)
+			{
+				CAPTURE(i);
+				CAPTURE(reached);
+				CAPTURE(previousMotor);
+				CAPTURE(motor);
+				REQUIRE(cab.MainCtrlActualPos == reached + 1);
+				REQUIRE(cab.lineContactors.IsClosed());
+				CHECK(i - changedAt >= (reached == 0 ? 50 : 10));
+				CHECK(previousMotor < 150);
+				CHECK(motor > 0);
+				CHECK((cab.Im < 0) == run.reverse);
+				changedAt = i;
+				reached = cab.MainCtrlActualPos;
+				auto const &row{cab.RList[reached]};
+				CHECK(row.Bn == (reached < 8 ? 1 : 2));
+				CHECK(row.Mn * row.Bn == 2);
+				CHECK(pack.Current() == doctest::Approx(motor * row.Bn));
+				auto const &sections{pack.LastPoint().sections};
+				if (run.soc[3] < run.soc[0] && reached < 4)
+				{
+					CHECK(sections[3].current < sections[0].current);
+					if (reached > 1)
+					{
+						CHECK(sections[0].current == doctest::Approx(sections[1].current));
+						CHECK(sections[2].current == doctest::Approx(sections[3].current));
+					}
+				}
+				if (reached == 5)
+				{
+					CHECK(cab.RList[4].R == doctest::Approx(0.72));
+					CHECK(row.R == doctest::Approx(0.84));
+					CHECK(motor < previousMotor);
+				}
+				if (reached == 8)
+				{
+					CHECK(row.sectionsInSeries == 4);
+					CHECK(previousPack == doctest::Approx(previousMotor));
+					CHECK_FALSE(cab.SlippingWheels());
+					for (auto const &section : pack.LastPoint().sections)
+						CHECK(section.current == doctest::Approx(2 * motor));
+				}
+				if (reached >= 9)
+					CHECK(previousPack > 150); // the pack current would still hold the relay
+			}
+			previousMotor = motor;
+			previousPack = pack.Current();
+			engine.move({}, 0.01, {}, cab.brakePipe.Pressure());
+			if (reached == 14 && i - changedAt == 50)
+				break;
+		}
+		REQUIRE(reached == 14);
+		CHECK(pack.TripReason() == physics::StoragePort::Trip::none);
+		CHECK_FALSE(cab.FuseFlag);
+		CHECK(cab.Vel < 90);
+		for (int n = 0; n < 14; ++n)
+			REQUIRE(cab.DecMainCtrl(1));
+		for (int step = 1; step <= 200; ++step)
+		{
+			engine.begin_step();
+			engine.forces(0.01);
+			if (trace.is_open())
+				traceStep(trace, cab, 0.01 * (changedAt + 50 + step), "return");
+			if (cab.MainCtrlActualPos != reached)
+			{
+				REQUIRE(cab.MainCtrlActualPos == reached - 1);
+				--reached;
+			}
+			engine.move({}, 0.01, {}, cab.brakePipe.Pressure());
+		}
+		CHECK(reached == 0);
+		CHECK(cab.lineBreaker.IsClosed());
+		CHECK_FALSE(cab.lineContactors.IsClosed());
+		CHECK(pack.Current() == 0);
+	}
+}
+
+TEST_CASE("EPA42: a one-branch reverse restriction holds at 7 but still permits return to zero")
+{
+	test::vehicle engine{automaticLocomotive(), 0.0, "test", 1};
+	prepare(engine, true);
+	engine->BackwardsBranchesAllowed = 1;
+	for (int n = 0; n < 14; ++n)
+		REQUIRE(engine->IncMainCtrl(1));
+	engine.run(12);
+	CHECK(engine->MainCtrlPos() == 14);
+	CHECK(engine->MainCtrlActualPos == 7);
+	CHECK(engine->Im < 0);
+	CHECK(std::abs(engine->Im) < 150);
+	for (int n = 0; n < 14; ++n)
+		REQUIRE(engine->DecMainCtrl(1));
+	engine.run(1);
+	CHECK(engine->MainCtrlActualPos == 0);
+	CHECK_FALSE(engine->lineContactors.IsClosed());
 }
