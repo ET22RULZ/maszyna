@@ -23,6 +23,7 @@ template <StorageTechnology Kind>
 concept SupportedStorage = requires(StorageModel<Kind> &model, StorageModel<Kind> const &readOnly,
                                     StoragePort::Input const &input, StoragePort::Source &source, StoragePort::Result &result)
 {
+	StorageModel<Kind>{StoragePort::DischargeProtection::external};
 	{ model.config } -> std::same_as<typename StorageModel<Kind>::Config &>;
 	{ readOnly.LastPoint() } -> std::same_as<StoragePort::Point const &>;
 	{ readOnly.Describe(input.connection, source) } -> std::same_as<bool>;
@@ -41,6 +42,12 @@ class EnergyStorage final : public StorageModel<Kind>
 	static constexpr StorageRole role{Use};
 	static constexpr StorageTechnology technology{Kind};
 
+	EnergyStorage()
+	    : StorageModel<Kind>{Use == StorageRole::auxiliary ? StoragePort::DischargeProtection::external
+	                                                       : StoragePort::DischargeProtection::internal}
+	{
+	}
+
 	// Identical section counts do not make a starter's saved state a traction battery's state.
 	struct Snapshot : StorageModel<Kind>::Snapshot
 	{
@@ -50,8 +57,11 @@ class EnergyStorage final : public StorageModel<Kind>
 	[[nodiscard]] bool RestoreSnapshot(Snapshot const &snapshot) { return StorageModel<Kind>::RestoreSnapshot(snapshot); }
 };
 
+template <StorageTechnology Kind>
+using AuxiliaryBatteryFor = EnergyStorage<StorageRole::auxiliary, Kind>;
+
 using TractionBattery = EnergyStorage<StorageRole::traction, StorageTechnology::leadAcid>;
-using AuxiliaryBattery = EnergyStorage<StorageRole::auxiliary, StorageTechnology::leadAcid>;
+using AuxiliaryBattery = AuxiliaryBatteryFor<StorageTechnology::leadAcid>;
 using StarterBattery = EnergyStorage<StorageRole::starter, StorageTechnology::leadAcid>;
 
 } // namespace physics

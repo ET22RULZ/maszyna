@@ -38,7 +38,15 @@ bool validCurve(std::vector<Battery::OcvPoint> const &curve)
 	return true;
 }
 
-bool validDefinition(Battery::Config const &c)
+bool validRelay(Battery::Config const &c)
+{
+	return c.continuousCurrent > 0 && c.peakCurrent >= c.continuousCurrent && c.overloadDelay >= 0
+	    && c.minCellVoltage > 0 && c.minCellVoltage < c.resetCellVoltage && c.resetCellVoltage < c.maxCellVoltage
+	    && c.minSoc >= 0 && c.minSoc < c.resetSoc && c.resetSoc <= c.maxSoc
+	    && c.ocv.back().cellVoltage >= c.resetCellVoltage;
+}
+
+bool validDefinition(Battery::Config const &c, bool const internalRelay)
 {
 	auto const values = {c.capacityAh, c.cellOhmicResistance, c.cellPolarizationResistance, c.timeConstant, c.temperatureC,
 	                     c.continuousCurrent, c.peakCurrent, c.overloadDelay, c.chargeCurrent, c.chargeEfficiency,
@@ -46,12 +54,9 @@ bool validDefinition(Battery::Config const &c)
 	if (!std::ranges::all_of(values, [](double value) { return std::isfinite(value); }))
 		return false;
 	return c.sectionCount > 0 && c.cellsPerSection > 0 && c.capacityAh > 0 && c.cellOhmicResistance > 0
-	    && c.cellPolarizationResistance >= 0 && c.timeConstant > 0 && c.continuousCurrent > 0
-	    && c.peakCurrent >= c.continuousCurrent && c.overloadDelay >= 0 && c.chargeCurrent >= 0
-	    && c.chargeEfficiency > 0 && c.chargeEfficiency <= 1 && c.minCellVoltage > 0
-	    && c.minCellVoltage < c.resetCellVoltage && c.resetCellVoltage < c.maxCellVoltage
-	    && c.minSoc >= 0 && c.minSoc < c.resetSoc && c.resetSoc <= c.maxSoc && c.maxSoc <= 1
-	    && validCurve(c.ocv) && c.ocv.back().cellVoltage >= c.resetCellVoltage;
+	    && c.cellPolarizationResistance >= 0 && c.timeConstant > 0 && c.peakCurrent > 0 && c.chargeCurrent >= 0
+	    && c.chargeEfficiency > 0 && c.chargeEfficiency <= 1 && c.minCellVoltage >= 0 && c.minCellVoltage < c.maxCellVoltage
+	    && c.maxSoc > 0 && c.maxSoc <= 1 && validCurve(c.ocv) && (!internalRelay || validRelay(c));
 }
 
 double polarization(Battery::Config const &config, double const previous, double const current, double const dt)
@@ -72,13 +77,19 @@ bool aboveLimit(double const current, double const limit)
 	return current > limit && current - limit > 1e-10 * limit;
 }
 
-void advance(Battery::Config const &config, Battery::SectionState &section, double const current, double const dt)
+void advance(Battery::Config const &config, Battery::SectionState &section, double const current, double const dt,
+             bool const internalRelay)
 {
 	if (dt <= 0)
 		return;
 	section.polarizationVoltage = polarization(config, section.polarizationVoltage, current, dt);
-	section.chargeAh = std::clamp(section.chargeAh + chargeRate(config, current) * dt, 0.0, config.capacityAh);
-	section.overloadTime = aboveLimit(current, config.continuousCurrent) ? section.overloadTime + dt : 0;
+	auto const rate{chargeRate(config, current)};
+	// Without a latched relay, even a rounding residue after the last pulse would enable CanSupply().
+	if (!internalRelay && rate < 0 && dt >= section.chargeAh / -rate)
+		section.chargeAh = 0;
+	else
+		section.chargeAh = std::clamp(section.chargeAh + rate * dt, 0.0, config.capacityAh);
+	section.overloadTime = internalRelay && aboveLimit(current, config.continuousCurrent) ? section.overloadTime + dt : 0;
 }
 
 // Largest safe current or duration on a monotone interval.
@@ -134,11 +145,11 @@ bool validPoint(Battery::Point const &point)
 
 bool LeadAcidBattery::Initialize(double const initialSoc)
 {
-	if (!validDefinition(config) || !std::isfinite(initialSoc) || initialSoc < 0 || initialSoc > 1)
+	if (!validDefinition(config, hasRelay()) || !std::isfinite(initialSoc) || initialSoc < 0 || initialSoc > 1)
 		return false;
 	state = {};
 	state.sections.assign(config.sectionCount, SectionState{initialSoc * config.capacityAh, 0, config.temperatureC, 0});
-	if (initialSoc <= config.minSoc)
+	if (hasRelay() && initialSoc <= config.minSoc)
 		state.trip = Trip::empty;
 	readIdle({}, state.lastPoint);
 	return true;
@@ -228,7 +239,7 @@ double LeadAcidBattery::RemainingCapacityAh(Connection const connection) const
 
 double LeadAcidBattery::UsableCapacityAh(Connection const connection) const
 {
-	return availableAh(connection, config.minSoc * config.capacityAh);
+	return availableAh(connection, reserveAh());
 }
 
 bool LeadAcidBattery::Describe(Connection const connection, Source &source) const
@@ -338,11 +349,11 @@ double LeadAcidBattery::voltageMargin(SectionState const &section, double const 
 double LeadAcidBattery::sectionLimit(SectionState const &section, double const dt, bool const charging) const
 {
 	auto const room{charging ? config.maxSoc * config.capacityAh - section.chargeAh
-	                         : section.chargeAh - config.minSoc * config.capacityAh};
+	                         : section.chargeAh - reserveAh()};
 	if (room <= 0)
 		return 0;
 	auto const pulse{config.overloadDelay > 0 && section.overloadTime + dt <= config.overloadDelay};
-	double limit{pulse ? config.peakCurrent : config.continuousCurrent};
+	double limit{hasRelay() && !pulse ? config.continuousCurrent : config.peakCurrent};
 	if (charging)
 		limit = config.chargeCurrent;
 	if (dt > 0)
@@ -409,14 +420,14 @@ void LeadAcidBattery::checkSection(std::size_t const index, Result &result) cons
 		stop(0, Trip::overcurrent);
 		return;
 	}
-	auto const target{(charging ? config.maxSoc : config.minSoc) * config.capacityAh};
+	auto const target{charging ? config.maxSoc * config.capacityAh : reserveAh()};
 	stop(std::max(0.0, (target - section.chargeAh) / chargeRate(config, current)), Trip::empty);
 	auto const safe = [this, &section, current, charging](double time) {
 		return voltageMargin(section, current, time, charging) >= 0;
 	};
 	if (!safe(result.appliedTime))
 		stop(safeBound(result.appliedTime, safe), Trip::lowVoltage);
-	if (aboveLimit(current, config.continuousCurrent))
+	if (hasRelay() && aboveLimit(current, config.continuousCurrent))
 	{
 		// Repeated 10 ms steps can end a few ulps short of the relay setting.
 		auto const remaining{std::max(0.0, config.overloadDelay - section.overloadTime)};
@@ -453,13 +464,13 @@ bool LeadAcidBattery::Update(Input const &input, Result &result)
 	auto const time{result.appliedTime};
 	for (std::size_t i = 0; i < state.sections.size(); ++i)
 	{
-		advance(config, state.sections[i], result.point.sections[i].current, time);
-		advance(config, state.sections[i], 0, input.dt - time);
+		advance(config, state.sections[i], result.point.sections[i].current, time, hasRelay());
+		advance(config, state.sections[i], 0, input.dt - time, hasRelay());
 	}
 	auto const energy{result.point.voltage * result.point.current * time / 3.6e6};
 	state.deliveredKwh += std::max(0.0, energy);
 	state.receivedKwh += std::max(0.0, -energy);
-	if (result.trip != Trip::none)
+	if (hasRelay() && result.trip != Trip::none)
 	{
 		state.trip = result.trip;
 		state.limitingSection = result.limitingSection;
@@ -485,7 +496,7 @@ void LeadAcidBattery::TripCircuit()
 
 bool LeadAcidBattery::ResetProtection()
 {
-	if (state.sections.empty() || state.trip == Trip::invalidCircuit || Current() != 0)
+	if (!hasRelay() || state.sections.empty() || state.trip == Trip::invalidCircuit || Current() != 0)
 		return false;
 	for (auto const &section : state.sections)
 	{
@@ -502,6 +513,8 @@ bool LeadAcidBattery::ResetProtection()
 bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const count{state.sections.size()};
+	if (!hasRelay() && snapshot.trip != Trip::none && snapshot.trip != Trip::invalidCircuit)
+		return false;
 	if (count == 0 || snapshot.sections.size() != count || snapshot.lastPoint.sections.size() != count
 	    || (snapshot.limitingSection && (*snapshot.limitingSection >= count || snapshot.trip == Trip::none || snapshot.trip == Trip::invalidCircuit))
 	    || !validPoint(snapshot.lastPoint) || !std::isfinite(snapshot.deliveredKwh) || snapshot.deliveredKwh < 0
@@ -511,7 +524,8 @@ bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 	{
 		if (!std::isfinite(section.chargeAh) || section.chargeAh < 0 || section.chargeAh > config.capacityAh
 		    || !std::isfinite(section.polarizationVoltage) || !std::isfinite(section.temperatureC)
-		    || !std::isfinite(section.overloadTime) || section.overloadTime < 0 || emf(section) <= 0)
+		    || !std::isfinite(section.overloadTime) || section.overloadTime < 0 || (!hasRelay() && section.overloadTime != 0)
+		    || emf(section) <= 0)
 			return false;
 	}
 	state = snapshot;

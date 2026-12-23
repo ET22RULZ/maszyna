@@ -17,7 +17,7 @@ namespace physics
 {
 
 enum class StorageRole { traction, auxiliary, starter };
-enum class StorageTechnology { leadAcid, nickelCadmium, lithiumIon, lithiumTitanate, supercapacitor };
+enum class StorageTechnology { leadAcid, nickelCadmium, lithiumIon, lithiumTitanate, supercapacitor, nickelIron };
 
 // The electrical circuit sees the terminals, not the model's internal state or capacity units.
 // Positive current leaves the store. Voltages are in V, currents in A, resistances in ohms and time in s.
@@ -25,6 +25,8 @@ struct StoragePort
 {
 	// Keep the original Mode::traction spelling for callers of TractionBattery.
 	enum class Mode { isolated, discharge, charging, traction = discharge };
+	// External protection leaves relay settings and reset logic to the vehicle circuit.
+	enum class DischargeProtection { internal, external };
 	enum class Trip { none, empty, lowVoltage, overcurrent, overload, invalidCircuit };
 
 	struct Connection
@@ -81,7 +83,7 @@ struct StoragePort
 		Source source;
 		Point point;
 		double appliedTime{};
-		Trip trip{Trip::none};
+		Trip trip{Trip::none}; // cause of this discharge stopping, even when no relay latches it
 		std::optional<std::size_t> limitingSection;
 		bool chargeStopped{};
 	};

@@ -22,6 +22,9 @@ template <>
 class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 {
   public:
+	StorageModel() = default;
+	explicit StorageModel(DischargeProtection const protection) : dischargeProtection{protection} {}
+
 	struct OcvPoint
 	{
 		double soc{};
@@ -37,14 +40,15 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 		double cellPolarizationResistance{};
 		double timeConstant{};
 		std::vector<OcvPoint> ocv;
+		// Physical cell bounds apply even when the circuit owns the relays.
 		double minCellVoltage{};
 		double maxCellVoltage{};
-		double continuousCurrent{};
+		double continuousCurrent{}; // internal overload relay only
 		double peakCurrent{};
 		double overloadDelay{};
 		double chargeCurrent{};
 		double chargeEfficiency{1.0};
-		double minSoc{};
+		double minSoc{}; // reserve of the internal relay, not a cell property
 		double maxSoc{1.0};
 		double resetCellVoltage{};
 		double resetSoc{};
@@ -98,7 +102,10 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	[[nodiscard]] bool RestoreSnapshot(Snapshot const &snapshot);
 
   private:
+	DischargeProtection dischargeProtection{DischargeProtection::internal};
 	Snapshot state;
+	[[nodiscard]] bool hasRelay() const { return dischargeProtection == DischargeProtection::internal; }
+	[[nodiscard]] double reserveAh() const { return hasRelay() ? config.minSoc * config.capacityAh : 0.0; }
 	[[nodiscard]] double cellOcv(double soc) const;
 	[[nodiscard]] double emf(SectionState const &section) const;
 	[[nodiscard]] double stringEmf(int first, int count) const;
