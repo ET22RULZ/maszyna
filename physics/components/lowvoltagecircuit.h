@@ -152,6 +152,7 @@ class LowVoltageCircuit
 	{
 		Contactor model;
 		BranchId branch;
+		double switchIn{}; // shared phase deadline relative to the current substep
 	};
 	std::vector<Winding> windings;
 	double trialSeconds{};
@@ -167,7 +168,7 @@ class LowVoltageCircuit
 	bool positionKnown{true};
 
 	[[nodiscard]] bool isCoil(BranchId id) const;
-	void command(Coils const &on);
+	void command(Coils const &on, double switchIn = 0);
 	[[nodiscard]] double prepareContacts(double seconds);
 	[[nodiscard]] Contactor::Trial evaluate(Winding const &coil, double seconds) const;
 	[[nodiscard]] double conductance(Branch const &branch, double volts) const;

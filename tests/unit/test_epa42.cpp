@@ -614,6 +614,7 @@ TEST_CASE("EPA42: observe the eight SO changes on 4 to 5 and use the field step 
 	REQUIRE(net.AddSource(Bus::control, 110, 0.1));
 	// Figure 2 gives the steady states only. Independent actuators and their parameters are test assumptions.
 	physics::Contactor::Config config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03, 110};
+	config.startingContactor = true;
 	physics::LowVoltageCircuit::Coils onFour;
 	physics::LowVoltageCircuit::Coils onFive;
 	for (int i = 1; i <= 8; ++i)
@@ -628,7 +629,9 @@ TEST_CASE("EPA42: observe the eight SO changes on 4 to 5 and use the field step 
 	cab.MainCtrlActualPos = 4;
 	cab.UpdateBatteryVoltage(0.2);
 	cab.MainCtrlActualPos = 5;
-	cab.UpdateBatteryVoltage(0.01);
+	REQUIRE(cab.CtrlDelay == doctest::Approx(0.1));
+	REQUIRE(cab.CtrlDownDelay == doctest::Approx(cab.CtrlDelay));
+	cab.UpdateBatteryVoltage(0.099);
 	REQUIRE(cab.lowVoltage.CircuitSettled());
 	REQUIRE(net.CoilCount() == 8);
 	for (std::size_t i = 0; i < net.CoilCount(); ++i)
@@ -637,7 +640,8 @@ TEST_CASE("EPA42: observe the eight SO changes on 4 to 5 and use the field step 
 		CHECK(net.Commanded(id) == (i >= 6));
 		CHECK(net.ContactorAt(id).Closed() == (i < 6));
 	}
-	cab.UpdateBatteryVoltage(0.1);
+	cab.UpdateBatteryVoltage(0.001);
+	REQUIRE(net.Synchronized());
 	for (auto const id : all)
 		CHECK(net.ContactorAt(id).Closed() == net.Commanded(id));
 	cab.MainCtrlActualPos = 12;

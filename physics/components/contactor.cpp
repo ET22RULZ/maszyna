@@ -44,7 +44,7 @@ double Contactor::MeanCurrent(double const volts, double const seconds) const
 	return std::lerp(state.current, volts / ohms, weight);
 }
 
-Contactor::Trial Contactor::Evaluate(bool const powered, double const volts, double const seconds) const
+Contactor::Trial Contactor::Evaluate(bool const powered, double const volts, double const seconds, double const switchIn) const
 {
 	auto const ohms{Resistance()};
 	auto const target{powered ? volts / ohms : 0.0};
@@ -54,6 +54,17 @@ Contactor::Trial Contactor::Evaluate(bool const powered, double const volts, dou
 	auto const qualifies = [this, powered, threshold](double amps) {
 		return state.closed ? amps <= threshold : powered && amps >= threshold;
 	};
+	// The controller already budgets both the electrical transient and armature travel.
+	// At its deadline require real current feedback. A missed threshold leaves the
+	// armature in place and the normal winding dynamics take over on the next step.
+	if (switchIn > 0)
+	{
+		auto const due{switchIn <= seconds + 1e-12};
+		auto const dt{switchIn < seconds - 1e-12 ? switchIn : seconds};
+		auto const current{std::lerp(state.current, target, -std::expm1(-dt / tau))};
+		auto const change{due && qualifies(current)};
+		return {{current, 0, change != state.closed}, dt, powered ? MeanCurrent(volts, dt) : 0.0, change};
+	}
 	auto const initial{qualifies(state.current)};
 	auto const final{qualifies(target)};
 	// The current is monotone until a pole changes. Find the interval in which the

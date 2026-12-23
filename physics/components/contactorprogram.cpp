@@ -126,7 +126,7 @@ bool LowVoltageCircuit::RequestPosition(Position position, double const switchin
 	{
 		interlock.reset();
 		applied = {};
-		command({});
+		command({}, positionKnown ? switchingTime : 0);
 	}
 	return positionKnown;
 }
@@ -139,13 +139,21 @@ bool LowVoltageCircuit::Synchronized() const
 	});
 }
 
-void LowVoltageCircuit::command(Coils const &on)
+void LowVoltageCircuit::command(Coils const &on, double const switchIn)
 {
-	for (auto const &coil : windings)
-		if (branches[coil.branch].programmed)
-			branches[coil.branch].enabled = false;
-	for (auto const id : on)
-		branches[id].enabled = true;
+	for (auto &coil : windings)
+	{
+		auto &branch{branches[coil.branch]};
+		if (!branch.programmed)
+			continue;
+		auto const enable{std::ranges::find(on, coil.branch) != on.end()};
+		if (branch.enabled == enable)
+			continue; // neither restart a held coil nor extend a pending movement
+		branch.enabled = enable;
+		coil.switchIn = 0;
+		if (coil.model.Definition().startingContactor && enable != coil.model.Closed() && switchIn > 1e-12)
+			coil.switchIn = switchIn;
+	}
 }
 
 double LowVoltageCircuit::prepareContacts(double const seconds)
@@ -169,18 +177,18 @@ double LowVoltageCircuit::prepareContacts(double const seconds)
 	while (step != program.transitions.end() && phaseIndex < step->phases.size())
 	{
 		auto const &phase{step->phases[phaseIndex]};
-		command(phase.on);
+		auto const wait{phase.endFraction * switchingTime - switchingElapsed};
+		command(phase.on, wait);
 		if (!ready(phase))
 		{
 			interlock = phase;
 			return seconds;
 		}
-		auto const wait{phase.endFraction * switchingTime - switchingElapsed};
 		if (wait > 1e-12)
 			return std::min(seconds, wait);
 		++phaseIndex;
 	}
-	command(std::ranges::find(program.rows, observed, &Row::position)->on);
+	command(std::ranges::find(program.rows, observed, &Row::position)->on, switchingTime - switchingElapsed);
 	applied = observed;
 	switching = false;
 	return seconds;
@@ -190,6 +198,6 @@ Contactor::Trial LowVoltageCircuit::evaluate(Winding const &coil, double const s
 {
 	auto const &branch{branches[coil.branch]};
 	auto const volts{Reading(branch.from).voltage};
-	return coil.model.Evaluate(branch.enabled && !branch.blown && volts > 0, volts, seconds);
+	return coil.model.Evaluate(branch.enabled && !branch.blown && volts > 0, volts, seconds, coil.switchIn);
 }
 } // namespace physics

@@ -30,6 +30,7 @@ class Contactor
 		double economizerResistance{}; // series resistance inserted after pickup
 		double contactResistance{}; // resistance of one closed pole
 		std::string name{}; // optional schematic identifier
+		bool startingContactor{}; // use the controller interval for programmed changes
 	};
 
 	struct State
@@ -53,7 +54,7 @@ class Contactor
 	[[nodiscard]] bool Closed() const { return state.closed; }
 	[[nodiscard]] double Resistance() const;
 	[[nodiscard]] double MeanCurrent(double volts, double seconds) const;
-	[[nodiscard]] Trial Evaluate(bool powered, double volts, double seconds) const;
+	[[nodiscard]] Trial Evaluate(bool powered, double volts, double seconds, double switchIn = 0) const;
 	[[nodiscard]] bool Update(bool powered, double volts, double seconds);
 	[[nodiscard]] State TakeSnapshot() const { return state; }
 	[[nodiscard]] bool RestoreSnapshot(State const &saved);

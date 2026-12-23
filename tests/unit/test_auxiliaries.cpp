@@ -200,9 +200,22 @@ TEST_CASE("auxiliaries: the coil table observes actual positions without driving
 	CHECK(eu07->lineContactors.IsClosed() == before);
 }
 
-TEST_CASE("auxiliaries: actual controller delays set phase times even with an unresponsive winding")
+TEST_CASE("auxiliaries: SCDelay and SCDDelay set phase times even with an unresponsive winding")
 {
-	test::vehicle eu07{test::definition::fiz("4e_v1/4e")};
+	auto definition{test::definition::fiz("4e_v1/4e")};
+	double down{};
+	SUBCASE("explicit SCDDelay")
+	{
+		down = 0.05;
+	}
+	SUBCASE("missing SCDDelay inherits SCDelay")
+	{
+		definition.remove("Cntrl", "SCDDelay");
+		down = 0.26;
+	}
+	test::vehicle eu07{definition};
+	REQUIRE(eu07->CtrlDelay == doctest::Approx(0.26));
+	REQUIRE(eu07->CtrlDownDelay == doctest::Approx(down));
 	auto &net{eu07->lowVoltage.Circuit()};
 	REQUIRE(net.AddSource(physics::LowVoltageBus::control, 65, 0.1));
 	physics::Contactor::Config const config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03};
@@ -212,12 +225,10 @@ TEST_CASE("auxiliaries: actual controller delays set phase times even with an un
 	table.transitions = {{{7, 0}, {8, 0}, {{{}, {}, {}, 0.4}, {{coil}, {coil}, {}, 1.0}}},
 	                     {{9, 0}, {8, 0}, {{{}, {}, {}, 0.4}}}};
 	REQUIRE(net.SetProgram(table));
-	eu07->CtrlDelay = 0.1;
-	eu07->CtrlDownDelay = 0.15;
 	eu07->MainCtrlActualPos = 7;
 	eu07->UpdateBatteryVoltage(0.01);
 	eu07->MainCtrlActualPos = 8;
-	eu07->UpdateBatteryVoltage(0.039);
+	eu07->UpdateBatteryVoltage(0.103);
 	CHECK_FALSE(net.Commanded(coil));
 	eu07->UpdateBatteryVoltage(0.002);
 	CHECK(net.Commanded(coil));
@@ -233,9 +244,40 @@ TEST_CASE("auxiliaries: actual controller delays set phase times even with an un
 	eu07->MainCtrlActualPos = 9;
 	eu07->UpdateBatteryVoltage(0.1);
 	eu07->MainCtrlActualPos = 8;
-	eu07->UpdateBatteryVoltage(0.059);
+	eu07->UpdateBatteryVoltage(0.4 * down - 0.001);
 	CHECK_FALSE(net.Commanded(coil));
 	eu07->UpdateBatteryVoltage(0.002);
 	CHECK(net.Commanded(coil));
 	CHECK_FALSE(net.Synchronized());
+}
+
+TEST_CASE("auxiliaries: the 4E starting contacts use the loaded SCDelay and SCDDelay in both directions")
+{
+	test::vehicle eu07{test::definition::fiz("4e_v1/4e")};
+	auto &net{eu07->lowVoltage.Circuit()};
+	using Bus = physics::LowVoltageBus;
+	REQUIRE(net.AddSource(Bus::control, 110, 0.1));
+	physics::Contactor::Config config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03};
+	config.startingContactor = true;
+	auto const a{net.AddContactor(Bus::control, config).value()};
+	auto const b{net.AddContactor(Bus::control, config).value()};
+	REQUIRE(net.SetProgram({{{{}, {}}, {{7, 0}, {a}}, {{8, 0}, {b}}}, {}}));
+	eu07->MainCtrlActualPos = 7;
+	eu07->UpdateBatteryVoltage(0.3);
+	REQUIRE(net.Synchronized());
+	eu07->MainCtrlActualPos = 8;
+	eu07->UpdateBatteryVoltage(0.259);
+	CHECK(net.ContactorAt(a).Closed());
+	CHECK_FALSE(net.ContactorAt(b).Closed());
+	eu07->UpdateBatteryVoltage(0.001);
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK(net.ContactorAt(b).Closed());
+	eu07->MainCtrlActualPos = 7;
+	eu07->UpdateBatteryVoltage(0.049);
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK(net.ContactorAt(b).Closed());
+	eu07->UpdateBatteryVoltage(0.001);
+	CHECK(net.ContactorAt(a).Closed());
+	CHECK_FALSE(net.ContactorAt(b).Closed());
+	CHECK(net.Synchronized());
 }

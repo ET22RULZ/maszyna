@@ -148,7 +148,7 @@ resistance plus the configured contact resistance. These poles are optional.
 An observed traction contactor needs only its winding.
 
 The winding follows `L dI/dt = U - R I` at the solved bus voltage. Nominal
-voltage identifies the rating. Actual current must continuously exceed the
+voltage identifies the rating. By default current must continuously exceed the
 pickup threshold or fall below the dropout threshold for the corresponding
 mechanical delay. Both delays are positive. Closure inserts the optional
 series economizer. Loss of feed ends bus draw immediately. Residual winding
@@ -178,6 +178,7 @@ using Bus = physics::LowVoltageBus;
 auto &net = supply.Circuit(); // already wired to a control supply
 auto addCoil = [&net](char const *name) {
     physics::Contactor::Config c{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03, 110, 0.001, name};
+    c.startingContactor = true;
     return net.AddContactor(Bus::control, c).value();
 };
 auto const k = addCoil("K");
@@ -211,13 +212,35 @@ order are commands, required closed armatures, required open armatures
 and an absolute end fraction in the range 0 to 1. Fractions must be
 nondecreasing. Zero makes a phase depend solely on the contact checks.
 
-The observed position change starts the clock. The vehicle uses
-`CtrlDelay` on ascent, `CtrlDownDelay` on descent and four times
-`CtrlDelay` during the ET22 group change. The example's 40% threshold
-means 40 ms on a 100 ms ascent and 60 ms on a 150 ms descent. Repeated
-observations of the same notch never restart the clock. A late release
-does not shift later deadlines. Electrical and mechanical parameters
-retain their physical values regardless of controller speed.
+The observed position change starts the clock. The existing `.fiz` keys
+in `Cntrl.` supply the times in seconds. Direction refers to controller
+movement. In one upward step some contacts can open while others close.
+
+| Movement | Vehicle setting | Interval in the 4E fixture | 40% phase boundary |
+| --- | --- | --- | --- |
+| Up | `SCDelay` (`CtrlDelay`) | 260 ms | 104 ms |
+| Down | `SCDDelay` (`CtrlDownDelay`) | 50 ms | 20 ms |
+| Down with `SCDDelay` omitted | `SCDelay` | 260 ms | 104 ms |
+
+The ET22 group change uses four times `SCDelay`. `IniCDelay` still
+controls the initial line contactor delay.
+
+Set `Config::startingContactor` for starting contactors in the program.
+When a command changes, the winding current starts rising or decaying
+immediately. All starting contacts commanded together share the phase
+deadline. The final row uses the end of the controller interval. With
+no explicit phases, the contacts have the full interval. A 100 ms
+step with commands issued at 40 ms leaves 60 ms for the final row.
+Current rise or decay and armature travel are included in those 60 ms.
+A held command keeps its current and any existing deadline.
+
+At the deadline each armature switches only if its own current meets
+the pickup or dropout threshold. If it misses, normal current thresholds
+and mechanical delays govern subsequent movement. The same fallback
+applies when a command arrives after its deadline, a phase has no timing
+or the controller interval is zero. An interlock can therefore delay a
+command past the end of the step. Other devices keep their independent
+mechanical delays throughout.
 
 A new actual position replaces the previous schedule without queuing
 notches. A pending contact interlock still holds the existing commands
@@ -225,7 +248,8 @@ until the feedback matches. The observer then follows the latest transition.
 A missing transition applies the row directly once interlocks permit.
 A failed pickup can hold the LV program indefinitely while the traction
 controller continues. Zero cancels the interlock and removes programmed
-commands, leaving the mechanical delays intact. A missing row does the same and sets
+commands immediately. Starting contacts use the descent interval for
+release. A missing row removes commands using independent delays and sets
 `PositionKnown()` false. Auxiliary branches outside the command sets remain
 independent and can use `SetEnabled` or timed events.
 

@@ -291,3 +291,98 @@ TEST_CASE("contactor: reverse sequence uses its own interlock and splits a timed
 	CHECK(net.ContactorAt(a).Current() == Approx(split.ContactorAt(a).Current()));
 	CHECK(net.ContactorAt(a).Current() == Approx(1 - std::exp(-0.005 / 0.02)).epsilon(0.001));
 }
+
+TEST_CASE("contactor: starting contacts share one deadline including winding rise and decay")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 110, 0.1));
+	REQUIRE(net.AddSource(Bus::converter, 65, 0.1));
+	auto config{winding()};
+	config.startingContactor = true;
+	auto const a{net.AddContactor(Bus::control, config).value()};
+	auto const b{net.AddContactor(Bus::control, config).value()};
+	auto const c{net.AddContactor(Bus::control, config).value()};
+	auto const weak{net.AddContactor(Bus::converter, config).value()};
+	auto const relay{net.AddContactor(Bus::control, winding()).value()};
+	Circuit::Program table;
+	table.rows = {{{}, {}}, {{1, 0}, {a}}, {{2, 0}, {b, c, weak, relay}}};
+	REQUIRE(net.SetProgram(table));
+	REQUIRE(net.RequestPosition({1, 0}, 0.1));
+	REQUIRE(net.Update(true, 0.2));
+	REQUIRE(net.ContactorAt(a).Closed());
+	REQUIRE(net.RequestPosition({2, 0}, 0.1));
+	REQUIRE(net.Update(true, 0.099));
+	CHECK(net.ContactorAt(a).Closed());
+	CHECK(net.ContactorAt(a).Current() < config.dropoutCurrent);
+	CHECK(net.ContactorAt(b).Current() > config.pickupCurrent);
+	CHECK_FALSE(net.ContactorAt(b).Closed());
+	CHECK_FALSE(net.ContactorAt(c).Closed());
+	CHECK(net.ContactorAt(relay).Closed());
+	REQUIRE(net.Update(true, 0.001));
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK(net.ContactorAt(b).Closed());
+	CHECK(net.ContactorAt(c).Closed());
+	CHECK_FALSE(net.ContactorAt(weak).Closed());
+	CHECK_FALSE(net.Synchronized());
+	REQUIRE(net.RequestPosition({1, 0}, 0.05));
+	REQUIRE(net.Update(true, 0.049));
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK(net.ContactorAt(b).Closed());
+	REQUIRE(net.Update(true, 0.001));
+	CHECK(net.Synchronized());
+}
+
+TEST_CASE("contactor: a late phase uses the remaining SCDelay and preserves held coils")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 110, 0.1));
+	auto config{winding()};
+	config.startingContactor = true;
+	auto const a{net.AddContactor(Bus::control, config).value()};
+	auto const b{net.AddContactor(Bus::control, config).value()};
+	auto const keep{net.AddContactor(Bus::control, config).value()};
+	Circuit::Program table;
+	table.rows = {{{}, {}}, {{1, 0}, {keep, a}}, {{2, 0}, {keep, b}}};
+	table.transitions = {{{1, 0}, {2, 0}, {{{keep}, {}, {a}, 0.4}}}};
+	REQUIRE(net.SetProgram(table));
+	REQUIRE(net.RequestPosition({1, 0}, 0.1));
+	REQUIRE(net.Update(true, 0.2));
+	REQUIRE(net.RequestPosition({2, 0}, 0.1));
+	REQUIRE(net.Update(true, 0.039));
+	CHECK(net.ContactorAt(a).Closed());
+	CHECK_FALSE(net.Commanded(b));
+	REQUIRE(net.Update(true, 0.001));
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK(net.Commanded(b));
+	REQUIRE(net.Update(true, 0.059));
+	CHECK_FALSE(net.ContactorAt(b).Closed());
+	CHECK(net.ContactorAt(keep).Current() == Approx(0.5).epsilon(0.005));
+	REQUIRE(net.Update(true, 0.001));
+	CHECK(net.Synchronized());
+}
+
+TEST_CASE("contactor: current and interlocks can delay a starting contact past the step")
+{
+	Circuit net;
+	auto const supply{net.AddSource(Bus::control, 65, 0.1).value()};
+	auto config{winding()};
+	config.startingContactor = true;
+	auto const a{net.AddContactor(Bus::control, config).value()};
+	auto const b{net.AddContactor(Bus::control, config).value()};
+	Circuit::Program table;
+	table.rows = {{{}, {}}, {{1, 0}, {a, b}}};
+	table.transitions = {{{}, {1, 0}, {{{a}, {a}, {}, 0.5}}}};
+	REQUIRE(net.SetProgram(table));
+	REQUIRE(net.RequestPosition({1, 0}, 0.1));
+	REQUIRE(net.Update(true, 0.15));
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK_FALSE(net.Commanded(b));
+	CHECK(net.InTransition());
+	REQUIRE(net.SetSource(supply, 110, 0.1));
+	REQUIRE(net.Update(true, 0.07));
+	CHECK(net.ContactorAt(a).Closed());
+	CHECK(net.Commanded(b));
+	CHECK_FALSE(net.ContactorAt(b).Closed());
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Synchronized());
+}

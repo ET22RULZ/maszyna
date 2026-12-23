@@ -180,8 +180,11 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 		if (!commitPacks(duration))
 			return false;
 		for (auto &coil : windings)
+		{
 			if (!coil.model.RestoreSnapshot(evaluate(coil, duration).next))
 				return false;
+			coil.switchIn = coil.switchIn > duration + 1e-12 ? coil.switchIn - duration : 0;
+		}
 		if (InTransition())
 			switchingElapsed += duration;
 		account(duration);
