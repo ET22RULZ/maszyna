@@ -1044,6 +1044,7 @@ set(CORE_SOURCES
 "physics/components/contactorprogram.cpp"
 "physics/components/rotaryconverter.cpp"
 "physics/components/chargingcircuit.cpp"
+"physics/components/auxiliarycompressor.cpp"
 "physics/components/lowvoltage.cpp"
 "physics/components/lowvoltagecircuit.cpp"
 "physics/components/lowvoltagesolver.cpp"

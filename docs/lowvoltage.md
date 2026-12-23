@@ -423,6 +423,81 @@ shows generator and cable currents, fuse, BR and actual BAC state.
 The [charging tests](../tests/unit/test_lowvoltagesolver.cpp) exercise
 rundown, restart, fault injection, external supply and switching.
 
+## Pantograph compressor and valves
+
+`AddAuxiliaryCompressor` puts a DC armature and a separate contactor
+winding on the control bus. The example uses a synthetic 100 V test
+supply. The winding, motor, tank, fuse and valve data are test parameters,
+not a measured 4E equipment specification.
+
+```cpp
+using Circuit = physics::LowVoltageCircuit;
+using Valve = Circuit::PantographValve;
+auto &net = supply.Circuit(); // already wired to a battery and control bus
+Circuit::CompressorConfig pump;
+pump.contactor = {100, 100, 2, 0.7, 0.2, 0.05, 0.03, 0, 0.001, "Pump"};
+pump.resistance = 1.8;
+pump.motorConstant = 0.4;
+pump.inertia = 0.05;
+pump.friction = 1;
+pump.displacement = 0.00004;
+pump.efficiency = 0.6;
+pump.reservoir = 0.1;
+pump.fuseAmps = 60;
+if (!net.AddAuxiliaryCompressor(pump))
+    return false;
+physics::Contactor::Config valve{100, 100, 2, 0.7, 0.2, 0.05, 0.03};
+if (!net.AddPantographValve(Valve::common, valve)
+    || !net.AddPantographValve(Valve::front, valve)
+    || !net.AddPantographValve(Valve::rear, valve))
+    return false;
+```
+
+The vehicle supplies the compressor request, tank pressure, maximum
+pressure and three-way cock position to `SetCompressorSupply`.
+For a standalone bench call `net.SetCompressorSupply(true, 0, 6)` once
+before stepping an empty, isolated tank. Subsequent calls replace the
+input pressure. Read `Compressor()->pressure` in gauge bar,
+`speed` in rad/s and `flow` in free-air m³/s. The `motor` and
+`contactor` indices allow separate current measurements. The debug
+panel displays rpm, armature current, L/s, pressure and cutout states.
+
+The motor circuit closes only when the contactor picks up. The winding
+can release on a sag and pick up again while the request persists.
+The instantaneous motor fuse opens on overcurrent and needs
+`ReplaceFuse`. The branch current is limited by the actual bus
+voltage, resistance and back EMF. The model omits armature inductance
+and reverse power from a coasting motor.
+
+- `I = max(0, (U - k ω) / R)` with closed contacts, otherwise zero.
+  R includes the lead and closed-contact resistances in ohms.
+- `J dω/dt = k I - Tf - 100000 D ln(1 + p) / η`. The motor
+  constant k uses SI units, J is in kg m² and friction Tf in Nm.
+  D is the free-air displacement in m³ per motor radian including
+  gearing. The gas model assumes isothermal compression from one bar
+  absolute with efficiency η. A check valve prevents reverse rotation.
+- `Q = D ω`. Integrated free air divided by tank volume in m³ gives
+  the pressure increment in bar. The shaft can keep delivering after
+  cutout. A stalled motor draws current with zero delivery.
+  The solver limits each speed step to 10 ms and a quarter of
+  `J R / k²`. It updates the motor and tank only on accepted intervals.
+
+An isolated tank uses the calculated delivery and the existing leak
+rate while stationary. With the main reservoir connected, its pressure
+sets the tank pressure up to the vehicle limit. The auxiliary compressor
+cannot fill the main reservoir. The existing gauge and pressure switch
+consume the resulting tank state once per vehicle step. The governor
+defaults to 4.8 bar cutout and 4.2 bar reset. The separate 4.6 bar
+safety-switch priming threshold uses the highest powered pressure in
+the step so a subsequent leak cannot hide the crossing.
+
+Register only the fitted spring-return solenoids. Each registered
+valve has its own current and armature travel. A short command can
+remain latched while the valve moves. The common and individual
+valves must both be open for that pantograph to be active.
+Unregistered valves retain their existing switching logic. Vehicles
+without a registered motor keep the original pump and leakage model.
+
 ## Integration boundary
 
 Wired vehicles bypass the legacy voltage drain and end-of-step supply

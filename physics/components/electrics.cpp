@@ -33,7 +33,10 @@ http://mozilla.org/MPL/2.0/.
 // KURS90 - sprężarka pantografów; Ra 2014-07: teraz jest to zbiornik rozrządu, chociaż to jeszcze nie tak
 void physics::Vehicle::UpdatePantVolume(double dt)
 {
-	if (pantographAir.Update(PantographAirSupplyNow(), dt))
+	auto const supply{PantographAirSupplyNow()};
+	if (lowVoltage.Circuit().Compressor() && supply.collectors && supply.maxPressure > 0)
+		return; // the wired pump delivers air once, after the electrical solve
+	if (pantographAir.Update(supply, dt))
 	{
 		PantPressureSwitchTrip();
 	}
@@ -125,8 +128,27 @@ void physics::Vehicle::UpdateBatteryVoltage(double dt)
 				driveVoltage = Power > 1.0 ? TractionSupplyVoltage() : GetTrainsetHighVoltage();
 			(void)circuit.SetRotarySupply(std::max(0.0, driveVoltage));
 		}
-		if (lowVoltage.UpdateCircuit(dt) && driveVoltage > 0 && dt > 0)
+		auto const *pump{circuit.Compressor()};
+		auto const supply{pump ? PantographAirSupplyNow() : PantographAirSupply{}};
+		bool requested{};
+		if (pump && supply.collectors && supply.maxPressure > 0)
+		{
+			requested = pantographAir.CompressorRequested(supply, circuit.CompressorCutIn());
+			auto const main{pantographAir.UsesMainReservoir(supply)};
+			auto const pressure{main ? supply.mainReservoirPressure : 10 * pantographAir.Volume() - 1};
+			if (!circuit.SetCompressorSupply(requested, std::max(0.0, pressure), supply.maxPressure, !main))
+				return;
+		}
+		if (!lowVoltage.UpdateCircuit(dt))
+			return;
+		if (driveVoltage > 0 && dt > 0)
 			TotalCurrent += circuit.LastBalance().rotary.inputJ / (dt * driveVoltage);
+		if (circuit.HasValveCoils())
+			PantographsCheck(0);
+		if (pump && supply.collectors && supply.maxPressure > 0
+		    && pantographAir.ApplyCompressor(PantographAirSupplyNow(), pump->pressure, pump->speed > 0,
+		                                     requested && !pump->cutOut, circuit.LastBalance().poweredPressurePeak))
+			PantPressureSwitchTrip();
 		return;
 	}
 	using enum TEngineType;
@@ -745,7 +767,8 @@ namespace
 // what the valve of a pantograph depends on beside itself
 struct PantographSupply
 {
-	physics::LowVoltageSupply const &lowVoltage;
+	physics::LowVoltageSupply &lowVoltage;
+	physics::LowVoltageCircuit::PantographValve winding;
 	physics::PantographCircuit const &pantographCircuit;
 	physics::LineBreaker const &lineBreaker;
 	bool airValveActive; // the valve of the air of the pantographs
@@ -761,27 +784,34 @@ void updatePantograph(physics::basic_pantograph &pantograph, bool const pantogra
 	auto const autostart{valve.start_type == automatic || valve.start_type == manualwithautofallback};
 	auto const manualcontrol{valve.start_type == manual || valve.start_type == manualwithautofallback};
 
-	valve.is_active = (valve.spring ? lowvoltagepower : true) // spring actuator needs power to maintain non-default state
+	auto &circuit{supply.lowVoltage.Circuit()};
+	auto const held{circuit.ValveCommand(supply.winding, valve.is_active)};
+	auto const command = (valve.spring ? lowvoltagepower : true) // spring actuator needs power to maintain non-default state
 	                  && (manualcontrol && lowvoltagepower ? false == valve.is_disabled : true) // needs power to change state, without it just pass through
 	                  && (manualcontrol && lowvoltagepower ? false == supply.pantographCircuit.AllDown() : true) &&
 	                  (supply.lineBreaker.IsClosed() || false == supply.lineBreaker.config.pantographsRequireIt) // fed through the closed line breaker, where it comes first
-	                  && (valve.is_active || (manualcontrol && lowvoltagepower && valve.is_enabled) || (autostart && lowvoltagepower)); // shouldn't ever get this far but, eh
+	                  && (held || (manualcontrol && lowvoltagepower && valve.is_enabled) || (autostart && lowvoltagepower)); // shouldn't ever get this far but, eh
 
+	valve.is_active = circuit.OperateValve(supply.winding, command, pantographexists && valve.solenoid);
 	pantograph.is_active = valve.is_active && supply.airValveActive && pantographexists;
 }
 } // namespace
 
 void physics::Vehicle::PantographsCheck(double const /*Timestep*/)
 {
+	using Valve = LowVoltageCircuit::PantographValve;
+	auto &circuit{lowVoltage.Circuit()};
 	{
 		auto const &valve{pantographAir.valve};
 		auto const lowvoltagepower{valve.solenoid ? lowVoltage.Is24vAvailable() || lowVoltage.Is110vAvailable() : true};
 		auto const autostart{valve.start_type == start_t::automatic || valve.start_type == start_t::manualwithautofallback};
 		auto const manualcontrol{valve.start_type == start_t::manual || valve.start_type == start_t::manualwithautofallback};
 
-		pantographAir.valve.is_active = (valve.spring ? lowvoltagepower : true) // spring actuator needs power to maintain non-default state
+		auto const held{circuit.ValveCommand(Valve::common, valve.is_active)};
+		auto const command = (valve.spring ? lowvoltagepower : true) // spring actuator needs power to maintain non-default state
 		                       && (manualcontrol && lowvoltagepower ? false == valve.is_disabled : true) // needs power to change state
-		                       && (valve.is_active || (autostart ? lowvoltagepower : lowvoltagepower && valve.is_enabled));
+		                       && (held || (autostart ? lowvoltagepower : lowvoltagepower && valve.is_enabled));
+		pantographAir.valve.is_active = circuit.OperateValve(Valve::common, command);
 	}
 
 	size_t pant_id = 0;
@@ -789,7 +819,8 @@ void physics::Vehicle::PantographsCheck(double const /*Timestep*/)
 	{
 		auto const pantographexists{EnginePowerSource.SourceType == TPowerSource::CurrentCollector && EnginePowerSource.CollectorParameters.PhysicalLayout & 1 << pant_id};
 
-		updatePantograph(pantograph, pantographexists, {lowVoltage, pantographCircuit, lineBreaker, pantographAir.valve.is_active});
+		auto const winding{pant_id == 0 ? Valve::front : Valve::rear};
+		updatePantograph(pantograph, pantographexists, {lowVoltage, winding, pantographCircuit, lineBreaker, pantographAir.valve.is_active});
 
 		pant_id++;
 	}

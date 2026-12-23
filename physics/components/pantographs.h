@@ -14,6 +14,7 @@ http://mozilla.org/MPL/2.0/.
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -95,7 +96,7 @@ class PantographAir
 	}
 
 	// the small compressor
-	bool IsCompressorRunning() const { return compressorRunning; }
+	bool IsCompressorRunning() const { return motorTurning.value_or(compressorRunning); }
 	void SwitchCompressor(bool const State) { compressorRunning = State; }
 	// the three-way cock: to the main reservoir, or to the small compressor
 	bool IsConnectedToMainReservoir() const { return connectedToMainReservoir; }
@@ -105,6 +106,29 @@ class PantographAir
 	bool IsPressureSwitchPrimed() const { return pressureSwitchActive; }
 	// the lock of the converter and the heating of a multiple unit, set when the pressure switch trips
 	bool IsPressureLockActive() const { return pressureLockActive; }
+
+	// A wired motor owns pumping, leakage and the governor. Retain the cab request
+	// independently of the actual shaft speed during pickup, stall and rundown.
+	bool CompressorRequested(PantographAirSupply const &supply, double const cutIn) const
+	{
+		auto const automaticStart{config.compressorStart == start_t::automatic || config.compressorStart == start_t::manualwithautofallback};
+		return compressorRunning || (automaticStart && supply.anyPantographActive && pressure <= cutIn);
+	}
+	bool UsesMainReservoir(PantographAirSupply const &supply) const
+	{
+		return config.autoValve ? pressure < supply.mainReservoirPressure : connectedToMainReservoir;
+	}
+	bool ApplyCompressor(PantographAirSupply const &supply, double const bar, bool const turning, bool const requested,
+	                     double const poweredPeak)
+	{
+		if (poweredPeak >= primePressure)
+			primeSwitch();
+		motorTurning = turning;
+		compressorRunning = requested;
+		pressure = bar;
+		volume = (pressure + 1.0) * 0.1;
+		return UpdatePressureSwitch(supply);
+	}
 
 	// the step of the air of the pantographs. returns whether the pressure switch tripped in it, by the pressure falling
 	// below its level: the switch is spent then, and the lock of a multiple unit set; what else follows is up to the vehicle
@@ -124,7 +148,7 @@ class PantographAir
 		// Ra 2014-07: kurek trójdrogowy łączy spr.pom. z pantografami i wyłącznikiem ciśnieniowym WS
 		// Ra 2014-07: zbiornika rozrządu nie pompuje się tu, tylko pantografy; potem można zamknąć
 		// WS i odpalić resztę
-		if (config.autoValve ? pressure < Supply.mainReservoirPressure : connectedToMainReservoir) // kurek zamyka połączenie z ZG
+		if (UsesMainReservoir(Supply)) // kurek zamyka połączenie z ZG
 		{
 			// zbiornik pantografu połączony ze zbiornikiem głównym - małą sprężarką się tego nie napompuje
 			// Ra 2013-12: Niebugocław mówi, że w EZT nie ma potrzeby odcinać kurkiem
@@ -173,18 +197,15 @@ class PantographAir
 			pressureSwitchActive = false;
 			return true;
 		}
-		if (pressure >= 4.6)
+		if (pressure >= primePressure)
 		{
 			// NOTE: we require active low power source to prime the pressure switch
 			// this is a work-around for potential isssues caused by the switch activating on otherwise idle vehicles, but should check whether it's accurate
 			if (Supply.lowVoltage)
 			{
-				// prime the pressure switch
-				pressureSwitchActive = true;
-				// turn off the subsystems lock
-				pressureLockActive = false;
+				primeSwitch();
 			}
-			if (pressure >= 4.8)
+			if (!motorTurning.has_value() && pressure >= 4.8)
 			{
 				// Winger - automatyczne wylaczanie malej sprezarki
 				// TODO: governor lock, disables usage until pressure drop below 3.8 (should really make compressor object we could reuse)
@@ -226,9 +247,17 @@ class PantographAir
 	}
 
   private:
+	static constexpr double primePressure{4.6};
+	void primeSwitch()
+	{
+		pressureSwitchActive = true;
+		pressureLockActive = false;
+	}
+
 	double volume{0.48}; // so that the raised pantographs drop soon with the compressor off
 	double pressure{0.0};
 	bool compressorRunning{false};
+	std::optional<bool> motorTurning;
 	bool connectedToMainReservoir{true};
 	bool pressureSwitchActive{false};
 	bool pressureLockActive{false};

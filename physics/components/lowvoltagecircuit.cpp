@@ -183,7 +183,8 @@ bool LowVoltageCircuit::SetSource(BranchId const id, double const emf, double co
 
 bool LowVoltageCircuit::SetEnabled(BranchId const id, bool const enabled)
 {
-	if (id >= branches.size() || branches[id].programmed || (branches[id].kind == Kind::link && branches[id].winding))
+	if (id >= branches.size() || branches[id].programmed || branches[id].managed
+	    || (branches[id].kind == Kind::link && branches[id].winding))
 		return false;
 	if (charger)
 	{
@@ -265,6 +266,11 @@ double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 				                                     : std::clamp(branch.current, 0.0, branch.currentLimit);
 			from.sourceCurrent += branch.current;
 			break;
+		case Kind::motor:
+			if (branch.region != Region::blocked)
+				branch.current = std::max(0.0, branchCurrent(from.voltage, branch.emf, branch.resistance));
+			from.loadCurrent += branch.current;
+			break;
 		case Kind::coil:
 		case Kind::load:
 		case Kind::currentLoad:
@@ -327,6 +333,19 @@ bool LowVoltageCircuit::selectLinkRegions(bool const batteryOn)
 // unloaded pair can be mistaken for an overload solely due to circulating current.
 bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 {
+	// A coasting armature draws no current below its back EMF. Start with it
+	// disconnected so its own EMF cannot energize an otherwise dead bus.
+	if (pump)
+	{
+		auto &motor{branches[pump->state.motor]};
+		auto const amps{branchCurrent(Reading(motor.from).voltage, motor.emf, motor.resistance)};
+		auto const region{amps > 0 ? Region::linear : Region::blocked};
+		if (motor.Conducts(batteryOn) && region != motor.region && std::abs(amps) > currentTolerance * 0.01)
+		{
+			motor.region = region;
+			return true;
+		}
+	}
 	bool changed{};
 	for (auto &branch : branches)
 	{
@@ -370,7 +389,7 @@ bool LowVoltageCircuit::settle(bool const batteryOn, unsigned const iterationLim
 	for (auto &branch : branches)
 	{
 		if (!branch.pack)
-			branch.region = branch.oneWay ? Region::blocked : Region::linear;
+			branch.region = (branch.oneWay || branch.kind == Kind::motor) ? Region::blocked : Region::linear;
 		if (branch.Conducts(batteryOn) && branch.region != Region::blocked)
 			upper = std::max(upper, branch.emf);
 	}

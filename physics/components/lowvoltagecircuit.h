@@ -77,6 +77,7 @@ class LowVoltageCircuit
 		double loadJ{};
 		double wireJ{};
 		double chargerJ{}; // blocking diode and series charge regulator
+		double poweredPressurePeak{}; // highest pantograph pressure with control power, bar
 		double maxResidual{}; // largest accepted bus current imbalance in A
 		std::size_t iterations{};
 		std::size_t intervals{};
@@ -141,6 +142,41 @@ class LowVoltageCircuit
 	[[nodiscard]] ChargingState const *Charging() const { return charger ? &charger->state : nullptr; }
 	[[nodiscard]] std::optional<BranchId> AddExternalCharger(double volts, double ohms, double amps);
 
+	struct CompressorConfig
+	{
+		Contactor::Config contactor;
+		double resistance{}; // armature and leads, ohm
+		double motorConstant{}; // V/(rad/s) and Nm/A
+		double inertia{}; // kg m^2
+		double friction{}; // Nm
+		double displacement{}; // free air, m^3/rad at the motor shaft
+		double efficiency{}; // isothermal compression work / shaft work after friction
+		double reservoir{}; // m^3
+		double fuseAmps{};
+		double cutIn{4.2}; // gauge bar
+		double cutOut{4.8};
+	};
+	struct CompressorState
+	{
+		BranchId motor{};
+		BranchId contactor{};
+		double speed{}; // rad/s
+		double pressure{}; // gauge bar
+		double flow{}; // delivered free air, m^3/s
+		bool cutOut{};
+	};
+	[[nodiscard]] bool AddAuxiliaryCompressor(CompressorConfig const &config);
+	[[nodiscard]] CompressorState const *Compressor() const { return pump ? &pump->state : nullptr; }
+	[[nodiscard]] double CompressorCutIn() const { return pump.value().config.cutIn; }
+	[[nodiscard]] bool SetCompressorSupply(bool requested, double pressure, double maxPressure, bool isolated = true);
+
+	enum class PantographValve { front, rear, common, count };
+	[[nodiscard]] std::optional<BranchId> AddPantographValve(PantographValve valve, Contactor::Config const &config);
+	[[nodiscard]] bool HasValveCoils() const { return valves[0] || valves[1] || valves[2]; }
+	[[nodiscard]] bool ValveCommand(PantographValve valve, bool fallback) const;
+	// An unwired valve follows the existing instantaneous command.
+	[[nodiscard]] bool OperateValve(PantographValve valve, bool command, bool fitted = true);
+
 	// The circuit owns the initialized pack. All its sections form one series string.
 	[[nodiscard]] std::optional<BranchId> AddBattery(Battery battery, double fuseAmps = 0);
 	[[nodiscard]] Battery const &BatteryAt(BranchId id) const;
@@ -162,7 +198,7 @@ class LowVoltageCircuit
 	[[nodiscard]] bool FuseBlown(BranchId id) const { return branches.at(id).blown; }
 
   private:
-	enum class Kind { source, load, link, currentLoad, powerLoad, coil };
+	enum class Kind { source, load, link, currentLoad, powerLoad, coil, motor };
 	enum class Region { linear, blocked, limited };
 	struct Branch
 	{
@@ -184,6 +220,7 @@ class LowVoltageCircuit
 		bool normallyClosed{};
 		bool programmed{};
 		bool allowReverse{};
+		bool managed{}; // controlled by the pneumatic equipment
 		bool oneWay{}; // link with forward drop in emf
 
 		[[nodiscard]] double Conductance(double volts) const;
@@ -237,6 +274,20 @@ class LowVoltageCircuit
 	void advanceRelay(double duration);
 	[[nodiscard]] bool reverseOverload() const;
 	[[nodiscard]] bool selectLinkRegions(bool batteryOn);
+
+	struct Pump
+	{
+		CompressorConfig config;
+		CompressorState state;
+		bool requested{};
+		double maxPressure{};
+		bool isolated{};
+	};
+	std::optional<Pump> pump;
+	std::array<std::optional<BranchId>, static_cast<std::size_t>(PantographValve::count)> valves{};
+	void prepareCompressor();
+	[[nodiscard]] bool advanceCompressor(double duration);
+	[[nodiscard]] double compressorStep() const;
 
 	struct Pack
 	{

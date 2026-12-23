@@ -314,3 +314,80 @@ TEST_CASE("auxiliaries: 4E draws the motor input once from the line and coasts w
 	CHECK(net.LastBalance().rotary.outputJ > 0);
 	CHECK(cab.lowVoltage.Is110vAvailable());
 }
+
+TEST_CASE("auxiliaries: wired 4E pump fills only the isolated tank and trips the governor")
+{
+	using Circuit = physics::LowVoltageCircuit;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &net{engine->lowVoltage.Circuit()};
+	auto &tank{engine->pantographAir};
+	REQUIRE(net.AddSource(Circuit::Bus::battery, 100, 0.1));
+	REQUIRE(net.Connect(Circuit::Bus::battery, Circuit::Bus::control, 0.01));
+	REQUIRE(net.AddAuxiliaryCompressor({{100, 100, 2, 0.7, 0.2, 0.05, 0.03, 0, 0.001, "Pump"},
+	                                    1.8, 0.4, 0.05, 1, 0.00004, 0.6, 0.1, 60}));
+	auto const &pump{*net.Compressor()};
+	engine->BatterySwitch(true, range_t::local);
+	tank.Empty();
+	tank.ConnectToMainReservoir(false);
+	tank.SwitchCompressor(true);
+	engine.run(0.04);
+	CHECK_FALSE(tank.IsCompressorRunning());
+	CHECK(tank.Pressure() == 0);
+	engine.run(2);
+	REQUIRE(engine->lowVoltage.CircuitSettled());
+	CHECK(tank.IsCompressorRunning());
+	CHECK(net.Current(pump.motor) > 0);
+	CHECK(tank.Pressure() > 0);
+	CHECK(tank.Pressure() == doctest::Approx(pump.pressure));
+	CHECK(tank.Volume() == doctest::Approx(0.1 * (1 + pump.pressure)));
+	engine->UpdatePantVolume(5);
+	CHECK(tank.Pressure() == doctest::Approx(pump.pressure));
+	// A single long step includes both reaching cutoff and leaking below the priming pressure.
+	engine->UpdateBatteryVoltage(120);
+	REQUIRE(engine->lowVoltage.CircuitSettled());
+	CHECK(net.LastBalance().poweredPressurePeak >= 4.8);
+	CHECK(tank.Pressure() < 4.6);
+	CHECK_FALSE(tank.IsCompressorRunning());
+	CHECK(tank.IsPressureSwitchPrimed());
+	CHECK(tank.Pressure() >= 4.5);
+	tank.ConnectToMainReservoir(true);
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(pump.flow == 0);
+	CHECK(tank.Pressure() == doctest::Approx(std::min(engine->PantographAirSupplyNow().mainReservoirPressure,
+	                                                engine->PantographAirSupplyNow().maxPressure)));
+}
+
+TEST_CASE("auxiliaries: wired 4E pantograph valves need real coil pickup and retain a short command")
+{
+	using Circuit = physics::LowVoltageCircuit;
+	using Valve = Circuit::PantographValve;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &net{engine->lowVoltage.Circuit()};
+	auto &front{engine->pantographs[VehicleEnd::front]};
+	REQUIRE(net.AddSource(Circuit::Bus::battery, 100, 0.1));
+	REQUIRE(net.Connect(Circuit::Bus::battery, Circuit::Bus::control, 0.01));
+	physics::Contactor::Config const coil{100, 100, 2, 0.7, 0.2, 0.05, 0.03};
+	auto const common{net.AddPantographValve(Valve::common, coil).value()};
+	auto const individual{net.AddPantographValve(Valve::front, coil).value()};
+	engine->BatterySwitch(true, range_t::local);
+	engine->UpdateBatteryVoltage(0.01);
+	engine->OperatePantographsValve(operation_t::enable, range_t::local);
+	engine->OperatePantographValve(VehicleEnd::front, operation_t::enable, range_t::local);
+	engine->PantographsCheck(0.01);
+	engine->UpdateBatteryVoltage(0.02);
+	CHECK(net.Current(common) > 0);
+	CHECK(net.Current(individual) > 0);
+	CHECK_FALSE(front.is_active);
+	engine->OperatePantographValve(VehicleEnd::front, operation_t::none, range_t::local);
+	engine->PantographsCheck(0.01);
+	engine->UpdateBatteryVoltage(0.2);
+	CHECK(front.is_active);
+	CHECK(front.valve.is_active);
+	engine->BatterySwitch(false, range_t::local);
+	engine->UpdateBatteryVoltage(0.01);
+	CHECK(front.is_active);
+	engine->UpdateBatteryVoltage(0.2);
+	CHECK_FALSE(front.is_active);
+	CHECK_FALSE(front.valve.is_active);
+	CHECK(net.Current(common) == 0);
+}

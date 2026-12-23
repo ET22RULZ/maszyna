@@ -940,6 +940,13 @@ debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
                                        STR("Field"), machine->Field() * 100, STR("Converter bus"), bus.voltage,
                                        bus.sourceCurrent), Global.UITextColor);
     }
+    if (auto const *pump = circuit.Compressor()) {
+        Output.emplace_back(std::format("{} {:.0f} rpm   {:.1f} A   {:.2f} L/s   {:.2f} bar{}{}",
+                                       STR("Pantograph compressor"), pump->speed * 30 / std::numbers::pi,
+                                       circuit.Current(pump->motor), pump->flow * 1000, pump->pressure,
+                                       pump->cutOut ? STR(" (pressure cutout)") : "",
+                                       circuit.FuseBlown(pump->motor) ? STR(" (fuse blown)") : ""), Global.UITextColor);
+    }
     if (auto const *charge = circuit.Charging()) {
         Output.emplace_back(std::format("{} {:+.2f} A   {} {:+.2f} A{}", STR("Generator"), circuit.Current(charge->converter),
                                        STR("Battery cable (+ charge)"), circuit.Current(charge->cable),

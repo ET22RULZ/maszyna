@@ -770,3 +770,200 @@ TEST_CASE("charging circuit: interrupted pickup and changing machines require an
 	CHECK_FALSE(net.ContactorAt(bac).Closed());
 	CHECK(net.Current(two) == 0);
 }
+
+namespace
+{
+// Synthetic 100 V bench. The displacement includes the drive ratio.
+Circuit::CompressorConfig pumpConfig()
+{
+	return {{100, 100, 2, 0.7, 0.2, 0.05, 0.03, 0, 0.001, "Pump"},
+	        1.8, 0.4, 0.05, 1, 0.00004, 0.6, 0.1, 60};
+}
+} // namespace
+
+TEST_CASE("auxiliary compressor: pickup, inrush, speed, air delivery and rundown on the battery bus")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.01));
+	REQUIRE(net.AddAuxiliaryCompressor(pumpConfig()));
+	auto const &pump{*net.Compressor()};
+	REQUIRE(net.SetCompressorSupply(true, 0, 6));
+	REQUIRE(net.Update(true, 0.04));
+	CHECK(net.Current(pump.contactor) > 0);
+	CHECK(net.Current(pump.motor) == 0);
+	CHECK(pump.pressure == 0);
+	REQUIRE(net.Update(true, 0.04));
+	auto const inrush{net.Current(pump.motor)};
+	auto const dip{net.Reading(Bus::control).voltage};
+	CHECK(inrush > 50);
+	CHECK(dip < 95);
+	CHECK(net.Current(pack) == Approx(inrush + net.Current(pump.contactor)));
+	CHECK(pump.speed > 0);
+	REQUIRE(net.Update(true, 3));
+	CHECK(net.Current(pump.motor) < inrush);
+	CHECK(net.Reading(Bus::control).voltage > dip);
+	CHECK(pump.speed > 150);
+	CHECK(pump.flow > 0);
+	CHECK(pump.pressure > 0.1);
+	CHECK(std::get<Lead>(net.BatteryAt(pack)).StateOfCharge() < 0.5);
+	checkChargerBalance(net);
+	auto const before{pump.pressure};
+	REQUIRE(net.Update(false, 0.1));
+	CHECK(net.Current(pack) == 0);
+	CHECK(net.Current(pump.motor) == 0);
+	CHECK(net.Reading(Bus::control).voltage == 0);
+	CHECK(pump.speed > 0);
+	CHECK(pump.pressure > before);
+	REQUIRE(net.Update(false, 10));
+	CHECK(pump.speed == 0);
+	CHECK(pump.flow == 0);
+}
+
+TEST_CASE("auxiliary compressor: resistance SOH changes the filling time and the governor stops the drive")
+{
+	auto const fill = [](double resistance) {
+		Circuit net;
+		auto battery{lead()};
+		physics::BatteryStart start;
+		start.soc = {0.5, 0.5};
+		start.resistanceSOH = {resistance, resistance};
+		REQUIRE(battery.Initialize(start));
+		REQUIRE(net.AddBattery(battery));
+		REQUIRE(net.Connect(Bus::battery, Bus::control, 0.01));
+		REQUIRE(net.AddAuxiliaryCompressor(pumpConfig()));
+		REQUIRE(net.SetCompressorSupply(true, 0, 6));
+		auto const &pump{*net.Compressor()};
+		REQUIRE(net.Update(true, 3));
+		auto const light{net.Current(pump.motor)};
+		REQUIRE(net.Update(true, 50));
+		CHECK(net.Current(pump.motor) > light);
+		int seconds{53};
+		while (!pump.cutOut && seconds < 180)
+		{
+			REQUIRE(net.Update(true, 1));
+			++seconds;
+		}
+		REQUIRE(pump.cutOut);
+		CHECK_FALSE(net.Commanded(pump.contactor));
+		REQUIRE(net.Update(true, 2));
+		CHECK(pump.speed == 0);
+		CHECK(net.Current(pump.motor) == 0);
+		CHECK(pump.pressure > 4.7);
+		REQUIRE(net.SetCompressorSupply(true, 4.4, 6));
+		REQUIRE(net.Update(true, 0.2));
+		CHECK_FALSE(net.Commanded(pump.contactor));
+		REQUIRE(net.SetCompressorSupply(true, 4.1, 6));
+		REQUIRE(net.Update(true, 0.2));
+		CHECK(net.Current(pump.motor) > 0);
+		return seconds;
+	};
+	auto const healthy{fill(1)};
+	auto const worn{fill(2)};
+	CHECK(worn > healthy);
+}
+
+TEST_CASE("auxiliary compressor: stall draws current but cannot pump and low pressure permits restart")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	REQUIRE(net.AddAuxiliaryCompressor(pumpConfig()));
+	auto const &pump{*net.Compressor()};
+	REQUIRE(net.SetCompressorSupply(true, 4.2, 6));
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.Current(pump.motor) == Approx(30).epsilon(0.05));
+	REQUIRE(net.SetSource(source, 40, 0.1));
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.ContactorAt(pump.contactor).Closed());
+	CHECK(pump.speed == 0);
+	CHECK(net.Current(pump.motor) > 20);
+	CHECK(pump.flow == 0);
+	auto const stalled{pump.pressure};
+	REQUIRE(net.Update(true, 1));
+	CHECK(pump.pressure < stalled);
+	REQUIRE(net.SetCompressorSupply(true, 0, 6));
+	REQUIRE(net.Update(true, 1));
+	CHECK(pump.speed > 0);
+	CHECK(pump.pressure > 0);
+}
+
+TEST_CASE("auxiliary compressor: a weak bus releases and re-picks the contactor under a sustained command")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 100, 2.5));
+	auto config{pumpConfig()};
+	config.contactor.dropoutCurrent = 0.55;
+	REQUIRE(net.AddAuxiliaryCompressor(config));
+	REQUIRE(net.SetCompressorSupply(true, 4, 6));
+	auto const &pump{*net.Compressor()};
+	int pickups{};
+	bool last{};
+	for (int step = 0; step < 100; ++step)
+	{
+		REQUIRE(net.Update(true, 0.005));
+		auto const closed{net.ContactorAt(pump.contactor).Closed()};
+		if (!last && closed)
+			++pickups;
+		last = closed;
+	}
+	CHECK(pickups >= 2);
+	CHECK(pump.speed == 0);
+	REQUIRE(net.SetCompressorSupply(false, pump.pressure, 6));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK_FALSE(net.ContactorAt(pump.contactor).Closed());
+	CHECK(net.Current(pump.motor) == 0);
+}
+
+TEST_CASE("auxiliary compressor: protection, invalid settings and rejected updates preserve the network")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 100, 0.1));
+	auto config{pumpConfig()};
+	config.inertia = 0;
+	CHECK_FALSE(net.AddAuxiliaryCompressor(config));
+	config = pumpConfig();
+	config.efficiency = 1.1;
+	CHECK_FALSE(net.AddAuxiliaryCompressor(config));
+	config = pumpConfig();
+	config.cutIn = config.cutOut;
+	CHECK_FALSE(net.AddAuxiliaryCompressor(config));
+	CHECK(net.CoilCount() == 0);
+	config = pumpConfig();
+	config.fuseAmps = 45;
+	REQUIRE(net.AddAuxiliaryCompressor(config));
+	CHECK_FALSE(net.AddAuxiliaryCompressor(config));
+	auto const &pump{*net.Compressor()};
+	CHECK_FALSE(net.SetCompressorSupply(true, -1, 6));
+	REQUIRE(net.SetCompressorSupply(true, 0, 6));
+	CHECK_FALSE(net.SetEnabled(pump.contactor, true));
+	std::array<Circuit::SwitchEvent, 1> const invalid{{{0.3, pump.motor, true}}};
+	CHECK_FALSE(net.Update(true, 0.4, invalid));
+	CHECK_FALSE(net.FuseBlown(pump.motor));
+	CHECK(pump.pressure == 0);
+	REQUIRE(net.Update(true, 0.4));
+	CHECK(net.FuseBlown(pump.motor));
+	CHECK(net.Current(pump.motor) == 0);
+	CHECK(pump.speed == 0);
+	CHECK(pump.pressure == 0);
+}
+
+TEST_CASE("auxiliary compressor: pantograph valve commands draw real winding current and release on a dead bus")
+{
+	Circuit net;
+	using Valve = Circuit::PantographValve;
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const coil{net.AddPantographValve(Valve::front, pumpConfig().contactor).value()};
+	CHECK_FALSE(net.AddPantographValve(Valve::front, pumpConfig().contactor));
+	CHECK_FALSE(net.SetEnabled(coil, true));
+	CHECK_FALSE(net.SetProgram({{{{}, {}}, {{1, 0}, {coil}}}, {}}));
+	CHECK_FALSE(net.OperateValve(Valve::front, true));
+	CHECK(net.OperateValve(Valve::rear, true));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK(net.OperateValve(Valve::front, true));
+	CHECK(net.Current(source) == Approx(net.Current(coil)));
+	REQUIRE(net.SetEnabled(source, false));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.OperateValve(Valve::front, false));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK_FALSE(net.OperateValve(Valve::front, false));
+}

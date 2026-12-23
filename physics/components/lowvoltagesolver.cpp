@@ -215,6 +215,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 	// Each retry opens a branch or consumes time. Never advance the stores during a network trial.
 	for (;;)
 	{
+		prepareCompressor();
 		if (!preparePacks() || !settleSources(batteryOn, iterationLimit))
 			return false;
 		bool opened{};
@@ -251,7 +252,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			continue;
 		if (seconds == 0)
 			return true;
-		if (!advanceRotary(duration) || !commitPacks(duration))
+		if (!advanceCompressor(duration) || !advanceRotary(duration) || !commitPacks(duration))
 			return false;
 		for (auto &coil : windings)
 		{
@@ -267,6 +268,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			return false;
 		seconds -= duration;
 		trialSeconds = prepareContacts(seconds);
+		prepareCompressor();
 		if (seconds == 0)
 			return true;
 	}
@@ -274,7 +276,9 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 
 bool LowVoltageCircuit::advance(bool const batteryOn, double const seconds, unsigned const iterationLimit)
 {
-	auto const limit{rotary ? std::min(maxStep, rotary->model.maxStep()) : maxStep};
+	auto limit{rotary ? std::min(maxStep, rotary->model.maxStep()) : maxStep};
+	if (pump)
+		limit = std::min(limit, compressorStep());
 	if ((!rotary && packs.empty() && windings.empty()) || seconds <= limit)
 		return advanceInterval(batteryOn, seconds, iterationLimit);
 	// Divide a long frame evenly. Avoid a trailing epsilon-sized pulse after an exact multiple.
@@ -321,6 +325,8 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 	std::ranges::move(trial.windings, windings.begin());
 	rotary = trial.rotary;
 	charger = trial.charger;
+	if (pump)
+		pump->state = trial.pump->state;
 	applied = trial.applied;
 	switching = trial.switching;
 	interlock = std::move(trial.interlock);
