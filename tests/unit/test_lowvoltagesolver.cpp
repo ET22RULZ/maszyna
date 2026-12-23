@@ -460,3 +460,28 @@ TEST_CASE("nn solver: a pair of simultaneously switched coils discharges the lea
 	CHECK(net.Current(a) == 0);
 	CHECK(battery.StateOfCharge() == charged);
 }
+
+TEST_CASE("nn solver: a current-limited rotary converter shares the load with a lead pack")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	physics::RotaryConverter::Config const config{1.2, 0.03, 18, 60, 0.95, 0.09, 102, 40, 0.25, 3};
+	auto const generator{net.AddRotaryConverter(config).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.02));
+	REQUIRE(net.Connect(Bus::converter, Bus::control, 0.02));
+	REQUIRE(net.SetRotarySupply(3000));
+	REQUIRE(net.Update(true, 6));
+	CHECK(std::get<Lead>(net.BatteryAt(pack)).StateOfCharge() > 0.5);
+	CHECK(net.Current(pack) == Approx(-2.0 / 0.14).epsilon(0.001));
+	auto const load{net.AddCurrentLoad(Bus::control, 55, 60).value()};
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(generator) == Approx(40));
+	CHECK(net.Current(pack) == Approx(15));
+	auto const &balance{net.LastBalance()};
+	CHECK(balance.rotary.outputJ == Approx(balance.sourceJ));
+	CHECK(balance.rotary.outputJ + balance.batteryJ == Approx(balance.loadJ + balance.wireJ));
+	REQUIRE(net.SetEnabled(load, false));
+	REQUIRE(net.SetRotarySupply(0));
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.Current(generator) == 0);
+}

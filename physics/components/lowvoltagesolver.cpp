@@ -23,6 +23,68 @@ using Mode = StoragePort::Mode;
 constexpr double maxStep{0.01}; // s, same as the normal vehicle physics step
 }
 
+std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddRotaryConverter(RotaryConverter::Config const &config,
+                                                                                double const fuseAmps)
+{
+	RotaryConverter model;
+	if (rotary || !model.Initialize(config))
+		return std::nullopt;
+	auto const id{AddSource(Bus::converter, 0, config.generatorResistance, fuseAmps)};
+	if (id)
+	{
+		branches[*id].currentLimit = config.currentLimit;
+		branches[*id].allowReverse = config.allowReverse;
+		rotary.emplace(model, *id);
+	}
+	return id;
+}
+
+bool LowVoltageCircuit::SetRotarySupply(double const volts)
+{
+	if (!rotary || !std::isfinite(volts) || volts < 0)
+		return false;
+	rotary->supply = volts;
+	return true;
+}
+
+bool LowVoltageCircuit::RestoreRotary(RotaryConverter::State const &saved)
+{
+	return rotary && rotary->model.RestoreSnapshot(saved);
+}
+
+bool LowVoltageCircuit::settleSources(bool const batteryOn, unsigned const iterationLimit)
+{
+	if (!rotary)
+		return settle(batteryOn, iterationLimit);
+	auto &machine{*rotary};
+	auto &branch{branches[machine.branch]};
+	auto const solve = [this, &machine, &branch, batteryOn, iterationLimit](double supply) {
+		machine.port = machine.model.describe(supply, trialSeconds);
+		branch.emf = machine.port.emf;
+		branch.resistance = machine.port.resistance;
+		return settle(batteryOn, iterationLimit);
+	};
+	if (!solve(machine.supply))
+		return false;
+	// A sagging line cannot draw power back from the drive motor. The LV armature
+	// can still accept reverse current when wired through a closed contact.
+	auto const backEmf{machine.model.Definition().motorConstant * machine.port.SpeedAt(branch.current)};
+	if (machine.supply > 0 && backEmf > machine.supply)
+		return solve(0);
+	return true;
+}
+
+bool LowVoltageCircuit::advanceRotary(double const duration)
+{
+	if (!rotary)
+		return true;
+	auto &machine{*rotary};
+	auto const &branch{branches[machine.branch]};
+	auto const connected{branch.enabled && !branch.blown && branch.region != Region::blocked};
+	auto const volts{connected ? Reading(branch.from).voltage : machine.port.emf};
+	return machine.model.advance(machine.port, volts, branch.current, duration, balance.rotary);
+}
+
 std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddBattery(Battery battery, double const fuseAmps)
 {
 	auto const *lead{std::get_if<AuxiliaryBattery>(&battery)};
@@ -143,7 +205,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 	// Each retry opens a branch or consumes time. Never advance the stores during a network trial.
 	for (;;)
 	{
-		if (!preparePacks() || !settle(batteryOn, iterationLimit))
+		if (!preparePacks() || !settleSources(batteryOn, iterationLimit))
 			return false;
 		bool opened{};
 		// All windings see the same pre-switch network. Resolve a shortened step
@@ -160,7 +222,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			return false;
 		if (opened)
 			continue;
-		if (!windings.empty() && duration < trialSeconds)
+		if ((rotary || !windings.empty()) && duration < trialSeconds)
 		{
 			trialSeconds = duration;
 			continue;
@@ -177,7 +239,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			continue;
 		if (seconds == 0)
 			return true;
-		if (!commitPacks(duration))
+		if (!advanceRotary(duration) || !commitPacks(duration))
 			return false;
 		for (auto &coil : windings)
 		{
@@ -199,10 +261,11 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 
 bool LowVoltageCircuit::advance(bool const batteryOn, double const seconds, unsigned const iterationLimit)
 {
-	if ((packs.empty() && windings.empty()) || seconds <= maxStep)
+	auto const limit{rotary ? std::min(maxStep, rotary->model.maxStep()) : maxStep};
+	if ((!rotary && packs.empty() && windings.empty()) || seconds <= limit)
 		return advanceInterval(batteryOn, seconds, iterationLimit);
 	// Divide a long frame evenly. Avoid a trailing epsilon-sized pulse after an exact multiple.
-	auto const count{std::ceil(seconds / maxStep)};
+	auto const count{std::ceil(seconds / limit)};
 	if (count > std::numeric_limits<unsigned>::max())
 		return false;
 	auto const dt{seconds / count};
@@ -243,6 +306,7 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 		return false;
 	// Topology never changes during a solve. Keep the addresses of the registered packs stable.
 	std::ranges::move(trial.windings, windings.begin());
+	rotary = trial.rotary;
 	applied = trial.applied;
 	switching = trial.switching;
 	interlock = std::move(trial.interlock);

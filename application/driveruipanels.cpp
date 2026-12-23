@@ -46,6 +46,7 @@ http://mozilla.org/MPL/2.0/.
 #endif
 
 #include <format>
+#include <numbers>
 #include <string_view>
 #include <vector>
 #include <array>
@@ -932,6 +933,13 @@ debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
     Output.emplace_back( m_buffer.data(), Global.UITextColor );
 
     auto const &circuit{physics.lowVoltage.Circuit()};
+    if (auto const *machine = circuit.Rotary()) {
+        auto const &bus{circuit.Reading(::physics::LowVoltageBus::converter)};
+        Output.emplace_back(std::format("{} {:.0f} rpm   {} {:.1f}%   {} {:.1f} V   {:.1f} A",
+                                       STR("Motor-generator"), machine->Speed() * 30 / std::numbers::pi,
+                                       STR("Field"), machine->Field() * 100, STR("Converter bus"), bus.voltage,
+                                       bus.sourceCurrent), Global.UITextColor);
+    }
     if (circuit.CoilCount() > 0) {
         auto const position{circuit.ObservedPosition()};
         if (circuit.HasProgram()) {

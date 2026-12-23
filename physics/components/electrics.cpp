@@ -117,7 +117,16 @@ void physics::Vehicle::UpdateBatteryVoltage(double dt)
 				interval = 4 * CtrlDelay;
 			(void)circuit.RequestPosition({MainCtrlActualPos, shunt}, std::max(0.0, interval));
 		}
-		lowVoltage.UpdateCircuit(dt);
+		double driveVoltage{};
+		if (circuit.Rotary())
+		{
+			// Use only the high-voltage line. A traction pack or a genset needs its own energy accounting.
+			if (converter.IsRunning() && !tractionBattery && !GensetSelected())
+				driveVoltage = Power > 1.0 ? TractionSupplyVoltage() : GetTrainsetHighVoltage();
+			(void)circuit.SetRotarySupply(std::max(0.0, driveVoltage));
+		}
+		if (lowVoltage.UpdateCircuit(dt) && driveVoltage > 0 && dt > 0)
+			TotalCurrent += circuit.LastBalance().rotary.inputJ / (dt * driveVoltage);
 		return;
 	}
 	using enum TEngineType;

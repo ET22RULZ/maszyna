@@ -12,6 +12,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/auxiliarybattery.h"
 #include "physics/components/contactor.h"
 #include "physics/components/lowvoltagebus.h"
+#include "physics/components/rotaryconverter.h"
 
 #include <array>
 #include <optional>
@@ -70,6 +71,7 @@ class LowVoltageCircuit
 
 	struct Balance
 	{
+		RotaryConverter::Energy rotary;
 		double sourceJ{}; // external sources at their terminals
 		double batteryJ{}; // positive on discharge
 		double loadJ{};
@@ -101,6 +103,12 @@ class LowVoltageCircuit
 	[[nodiscard]] Position AppliedPosition() const { return applied; }
 	[[nodiscard]] bool InTransition() const { return switching; }
 	[[nodiscard]] bool PositionKnown() const { return positionKnown; }
+
+	// The output switch is independent of the motor supply, including during rundown.
+	[[nodiscard]] std::optional<BranchId> AddRotaryConverter(RotaryConverter::Config const &config, double fuseAmps = 0);
+	[[nodiscard]] bool SetRotarySupply(double volts);
+	[[nodiscard]] RotaryConverter const *Rotary() const { return rotary ? &rotary->model : nullptr; }
+	[[nodiscard]] bool RestoreRotary(RotaryConverter::State const &saved);
 
 	// The circuit owns the initialized pack. All its sections form one series string.
 	[[nodiscard]] std::optional<BranchId> AddBattery(Battery battery, double fuseAmps = 0);
@@ -144,6 +152,7 @@ class LowVoltageCircuit
 		std::optional<std::size_t> winding{}; // coil or mechanically linked pole
 		bool normallyClosed{};
 		bool programmed{};
+		bool allowReverse{};
 
 		[[nodiscard]] double Conductance(double volts) const;
 		[[nodiscard]] bool Conducts(bool batteryOn) const;
@@ -172,6 +181,17 @@ class LowVoltageCircuit
 	[[nodiscard]] double prepareContacts(double seconds);
 	[[nodiscard]] Contactor::Trial evaluate(Winding const &coil, double seconds) const;
 	[[nodiscard]] double conductance(Branch const &branch, double volts) const;
+
+	struct Machine
+	{
+		RotaryConverter model;
+		BranchId branch;
+		double supply{};
+		RotaryConverter::Port port{};
+	};
+	std::optional<Machine> rotary;
+	[[nodiscard]] bool settleSources(bool batteryOn, unsigned iterationLimit);
+	[[nodiscard]] bool advanceRotary(double duration);
 
 	struct Pack
 	{

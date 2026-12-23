@@ -281,3 +281,36 @@ TEST_CASE("auxiliaries: the 4E starting contacts use the loaded SCDelay and SCDD
 	CHECK_FALSE(net.ContactorAt(b).Closed());
 	CHECK(net.Synchronized());
 }
+
+TEST_CASE("auxiliaries: 4E draws the motor input once from the line and coasts with the breaker open")
+{
+	test::vehicle engine{test::definition::fiz("4e_v1/4e").set("Cntrl", "ConverterStart", "Manual")};
+	auto &cab{engine.physics()};
+	auto &net{cab.lowVoltage.Circuit()};
+	using Bus = physics::LowVoltageBus;
+	physics::RotaryConverter::Config const config{1.2, 0.03, 18, 60, 0.95, 0.09, 110, 80, 0.25, 3};
+	REQUIRE(net.AddRotaryConverter(config));
+	REQUIRE(net.AddSource(Bus::control, 100, 0.1));
+	REQUIRE(net.AddLoad(Bus::converter, 2.2));
+	cab.pantographCircuit.SetSupplyVoltage(3000);
+	cab.lineBreaker.Close();
+	cab.ConverterSwitch(true, range_t::local);
+	cab.ConverterCheck(0.01);
+	REQUIRE(cab.converter.IsRunning());
+	auto const initial{cab.CatenaryCurrent()};
+	cab.UpdateBatteryVoltage(0.01);
+	REQUIRE(cab.lowVoltage.CircuitSettled());
+	CHECK(cab.CatenaryCurrent() - initial == doctest::Approx(net.LastBalance().rotary.inputJ / 30));
+	CHECK(cab.CatenaryCurrent() - initial > 45);
+	cab.UpdateBatteryVoltage(3);
+	CHECK(net.Reading(Bus::converter).voltage == doctest::Approx(110).epsilon(0.001));
+	cab.lineBreaker.Open();
+	cab.ConverterCheck(0.01);
+	CHECK_FALSE(cab.converter.IsRunning());
+	auto const before{cab.CatenaryCurrent()};
+	cab.UpdateBatteryVoltage(0.2);
+	CHECK(cab.CatenaryCurrent() == before);
+	CHECK(net.LastBalance().rotary.inputJ == 0);
+	CHECK(net.LastBalance().rotary.outputJ > 0);
+	CHECK(cab.lowVoltage.Is110vAvailable());
+}

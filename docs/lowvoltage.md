@@ -109,7 +109,7 @@ Individual devices can later implement their own dropout and restart logic.
 ## Solving and accounting
 
 1. The vehicle passes elapsed simulation time to `UpdateCircuit`. A circuit
-   with batteries or coils divides long steps into intervals of at most 10 ms.
+   with batteries, coils or a motor-generator divides long steps into intervals of at most 10 ms.
    Optional `SwitchEvent` entries specify an offset in seconds, a branch
    index and its new enabled state. Supply them in time order. Changes at
    the same offset take effect together. A change at the end of the step
@@ -270,9 +270,88 @@ pole per synthetic winding. Figure 2 specifies steady contact positions.
 It does not establish the grouping of drive mechanisms, winding ratings
 or switching delays. The example above is independent of that diagram.
 
+## Rotary motor-generator
+
+A vehicle can register one motor-generator on the converter bus. Without
+registration the existing converter logic and vehicle definitions are unchanged.
+The following test parameters are illustrative. They are not measurements of
+a particular locomotive.
+
+```cpp
+using Bus = physics::LowVoltageBus;
+auto &net = supply.Circuit();
+physics::RotaryConverter::Config set;
+set.inertia = 1.2;               // kg m^2 for both rotors
+set.drag = 0.03;                 // Nm per rad/s
+set.motorConstant = 18;          // V per rad/s, also Nm/A
+set.motorResistance = 60;        // ohms including series resistance
+set.generatorConstant = 0.95;    // full field, V per rad/s
+set.generatorResistance = 0.09;  // ohms
+set.regulatedVoltage = 110;      // V
+set.currentLimit = 80;           // A for the entire generator
+set.fieldTime = 0.25;            // s from zero to full field at full error
+set.fieldDecay = 3;              // s after loss of drive
+auto const generator = net.AddRotaryConverter(set);
+auto const load = net.AddLoad(Bus::converter, 2.2);
+if (!generator || !load || !net.SetRotarySupply(3000) || !supply.UpdateCircuit(3))
+    return false;
+```
+
+Standalone tests set the motor voltage directly. In a vehicle the existing
+converter switch, delay, breaker and overload logic authorize the motor.
+The vehicle supplies the actual high-voltage line voltage each step. The
+average motor input current joins `TotalCurrent` once. The motor does not
+regenerate into a sagging line. This connection excludes a selected diesel
+genset and the separate traction battery.
+
+The motor has constant flux and quasi-steady armature current. The core
+solves the shared shaft and the generator terminal current together.
+At midpoint speed w, field fraction f and generator current Ig,
+
+- `Im = max(0, (Uin - km*w) / Rm)`
+- `J*(w1 - w0)/dt = km*Im - kg*f*Ig - B*w`
+- `Eg = kg*f*w`
+
+Eliminating speed gives an equivalent voltage source and resistance for
+the bus solver. The extra resistance represents the effect of load torque
+on speed. Only winding resistance contributes to generator copper loss.
+The integral regulator changes excitation from terminal voltage error and
+saturates at zero and full field. The forward current limiter dissipates
+the excess voltage drop. The model omits separate field winding power,
+magnetic saturation curves and switching of starting resistors.
+
+`SetRotarySupply(0)` cuts motor power. Field and speed decay while the
+output can still feed loads. Below 1 microvolt of unpowered EMF the residual
+field is cleared so a numerical tail cannot keep the bus live.
+`SetEnabled(*generator, false)` opens only the output. A tripped output fuse
+also leaves the shaft free to turn. Reverse current is blocked by default.
+With `allowReverse = true` a connected battery can drive the generator as
+a motor. The circuit designer must provide the isolating contact and
+appropriate protection. Automatic charge and reverse-current relays belong
+to the charging circuit.
+
+### Measurements and energy
+
+`Rotary()->Speed()` returns rad/s, `Field()` the excitation fraction and
+`Emf()` the internal open-circuit voltage at the end of the step.
+`Reading(Bus::converter).voltage` and `Current(*generator)` report the last
+accepted interval. The debug panel shows shaft rpm, excitation, bus voltage
+and the combined source current on that bus. A positive output current
+supplies the bus. A negative one takes energy from it.
+
+`LastBalance().rotary` reports the drive input, signed output, changes in
+kinetic energy and losses for the entire call, in joules. The output is
+already included in `sourceJ`. The two sides of the balance satisfy
+
+`inputJ = outputJ + kineticChangeJ + motorCopperJ + generatorCopperJ + dragJ + limiterJ`.
+
+`Rotary()->TakeSnapshot()` and `RestoreRotary()` preserve shaft speed and
+field for a circuit with the same configuration. A rejected network step
+leaves motion, excitation and energy counters unchanged.
+
 ## Integration boundary
 
 Wired vehicles bypass the legacy voltage drain and end-of-step supply
 assignment. The coupling code sees local control and converter voltages.
-Trainline feedback, converter input power, vehicle file
+Trainline feedback into the local solver, vehicle file
 entries and persistence of the complete network remain outside this stage.

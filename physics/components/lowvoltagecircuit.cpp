@@ -161,7 +161,8 @@ double LowVoltageCircuit::Branch::Conductance(double const volts) const
 
 bool LowVoltageCircuit::LimitSource(BranchId const id, double const amps)
 {
-	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || !std::isfinite(amps) || amps <= 0)
+	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || (rotary && rotary->branch == id)
+	    || !std::isfinite(amps) || amps <= 0)
 		return false;
 	branches[id].currentLimit = amps;
 	return true;
@@ -169,7 +170,8 @@ bool LowVoltageCircuit::LimitSource(BranchId const id, double const amps)
 
 bool LowVoltageCircuit::SetSource(BranchId const id, double const emf, double const resistance)
 {
-	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || !validElement(emf, resistance))
+	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || (rotary && rotary->branch == id)
+	    || !validElement(emf, resistance))
 		return false;
 	branches[id].emf = emf;
 	branches[id].resistance = resistance;
@@ -240,7 +242,8 @@ double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 			if (branch.region != Region::blocked)
 				branch.current = branchCurrent(branch.emf, from.voltage, branch.resistance);
 			if (branch.currentLimit > 0)
-				branch.current = std::clamp(branch.current, 0.0, branch.currentLimit);
+				branch.current = branch.allowReverse ? std::min(branch.current, branch.currentLimit)
+				                                     : std::clamp(branch.current, 0.0, branch.currentLimit);
 			from.sourceCurrent += branch.current;
 			break;
 		case Kind::coil:
@@ -279,7 +282,7 @@ bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 			continue;
 		auto const volts{Reading(branch.from).voltage};
 		auto const amps{branchCurrent(branch.emf, volts, branch.resistance)};
-		if (amps < 0 && branch.region != Region::blocked)
+		if (!branch.allowReverse && amps < 0 && branch.region != Region::blocked)
 		{
 			branch.region = Region::blocked;
 			changed = true;
