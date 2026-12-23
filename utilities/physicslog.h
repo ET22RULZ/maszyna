@@ -19,6 +19,7 @@ http://mozilla.org/MPL/2.0/.
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 // the physics logs, <folder>/<name>.dat, what no file name may have on Windows replaced in the name (a spawned vehicle's
 // has a ':'), the same on every system. the lines given are kept, and written every two seconds by a thread of its own,
@@ -33,11 +34,12 @@ public:
 	// stops, writing what is kept
 	~physicslog_writer();
 
+	enum class Format { data, lowVoltageCsv };
 	// starts the log Name anew: its file is emptied and Header written into it, the next time the logs are written.
 	// the lines of it not written yet are dropped
-	void begin(std::string const &Name, std::string_view Header);
+	void begin(std::string const &Name, std::string_view Header, Format format = Format::data);
 	// Line at the end of the log Name. a log not begun is added to as its file stands
-	void append(std::string const &Name, std::string_view Line);
+	void append(std::string const &Name, std::string_view Line, Format format = Format::data);
 	// writes what is kept, now
 	void flush();
 	// as flush, waited for no longer than Timeout: then false, and the writing goes on by itself, on a thread left
@@ -49,11 +51,12 @@ public:
 	// replaced by _, and _ before a name Windows keeps for a device (con, nul, com1...). the bytes of the code page of a
 	// scenery (1250) stay as they are, also on a Windows set to UTF-8, where the standard library would throw making a
 	// path of them: there they become U+FFFD
-	std::filesystem::path file(std::string const &Name) const;
+	std::filesystem::path file(std::string const &Name, Format format = Format::data) const;
 	// the same, for the log of the simulator
-	std::string shown(std::string const &Name) const;
+	std::string shown(std::string const &Name, Format format = Format::data) const;
 
 private:
+	using Key = std::pair<std::string, Format>;
 	struct pending {
 		bool fresh{false}; // its file is to be emptied first, and the header written into it
 		std::string header;
@@ -69,19 +72,19 @@ private:
 	// called with m_filemutex held
 	void write();
 	// the lines of the log Name written into its file. returns: true if they all were
-	bool write_log(std::string const &Name, pending const &Lines) const;
+	bool write_log(Key const &key, pending const &Lines) const;
 
 	std::filesystem::path const m_folder;
 	std::string const m_shownfolder;
 	std::chrono::milliseconds const m_interval;
 	std::mutex m_mutex; // the lines kept and the thread
-	std::map<std::string, pending, std::less<>> m_pending;
+	std::map<Key, pending> m_pending;
 	bool m_stopped{false};
 	std::condition_variable m_wake;
 	std::jthread m_thread;
 	std::thread::id m_writer; // of the thread, kept after it is taken to be joined: the writer knows itself by it
 	std::mutex m_filemutex; // the files are written one batch at a time, so the lines of a log stay in order
-	std::set<std::string, std::less<>> m_failed; // the logs whose file couldn't be written, told once
+	std::set<Key> m_failed; // the logs whose file couldn't be written, told once
 };
 
 // the physics logs of the drivers (physicslog yes), and those the black box writes of the user's vehicles

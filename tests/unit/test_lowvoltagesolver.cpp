@@ -1,6 +1,8 @@
 #include "doctest.h"
 #include "physics/components/lowvoltage.h"
 
+#include <algorithm>
+#include <map>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -1091,4 +1093,140 @@ TEST_CASE("LV equipment: invalid profiles, cold fuse trips and failed steps do n
 	CHECK(net.Output(lamp) == 0);
 	CHECK(net.Output(second) > 0.9);
 	CHECK(net.Output(drive) > 0.9);
+}
+
+TEST_CASE("LV meters: signed battery shunt, terminal voltage and control bus follow the accepted step")
+{
+	physics::LowVoltageSupply supply;
+	auto &net{supply.Circuit()};
+	auto const &meters{supply.Meters()};
+	CHECK_FALSE(meters.valid);
+	supply.SetBatteryOnForTest(true);
+	auto const pack{net.AddBattery(lead()).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 10, 50));
+	auto const generator{net.AddSource(Bus::converter, 110, 0.1).value()};
+	REQUIRE(net.Connect(Bus::converter, Bus::control, 0.1));
+	REQUIRE(net.SetEnabled(generator, false));
+	REQUIRE(supply.UpdateCircuit(0.1));
+	CHECK(meters.valid);
+	CHECK(meters.connected);
+	CHECK_FALSE(meters.charging);
+	CHECK(meters.batteryVoltage == Approx(99));
+	CHECK(meters.controlVoltage == Approx(98));
+	CHECK(meters.batteryCurrent == Approx(10));
+	CHECK(meters.loadCurrent == Approx(10));
+	CHECK(meters.capacityAh == Approx(30 - 1.0 / 3600));
+	CHECK(meters.soc == Approx(100 * meters.capacityAh / 60));
+	CHECK(meters.soh == Approx(100));
+	CHECK(meters.temperatureC == Approx(20));
+	REQUIRE(net.SetEnabled(generator, true));
+	REQUIRE(supply.UpdateCircuit(0.1));
+	CHECK(meters.charging);
+	CHECK(meters.batteryCurrent == Approx(-20));
+	CHECK(meters.batteryCurrent == net.Current(pack));
+	CHECK(meters.converterCurrent == Approx(30));
+	CHECK(meters.converterVoltage == Approx(107));
+	CHECK(meters.loadCurrent == Approx(10));
+	CHECK_FALSE(supply.UpdateCircuit(-1));
+	CHECK_FALSE(meters.valid);
+	CHECK(meters.fault);
+	CHECK(meters.batteryCurrent == Approx(-20));
+	supply.DisconnectBattery();
+	REQUIRE(supply.UpdateCircuit(0.1));
+	CHECK_FALSE(meters.fault);
+	CHECK_FALSE(meters.connected);
+	CHECK_FALSE(meters.charging);
+	CHECK(meters.batteryCurrent == 0);
+	CHECK(meters.batteryVoltage == Approx(100));
+	CHECK(meters.controlVoltage == Approx(108));
+}
+
+TEST_CASE("LV meters: external charging, branch fuses and terminal loads are not confused with cable current")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	auto const charger{net.AddExternalCharger(115, 0.1, 10).value()};
+	REQUIRE(net.SetEnabled(charger, true));
+	REQUIRE(net.AddCurrentLoad(Bus::battery, 3, 60));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.Update(true, 0.05));
+	auto const charging{net.ReadMeters(true)};
+	CHECK(charging.charging);
+	CHECK(charging.batteryCurrent == Approx(-7));
+	CHECK(charging.loadCurrent == Approx(3));
+	CHECK(charging.converterCurrent == 0);
+	REQUIRE(net.AddLoad(Bus::control, 20, 1));
+	REQUIRE(net.Update(true, 0.05));
+	auto const fault{net.ReadMeters(true)};
+	CHECK(fault.fault);
+	CHECK(fault.fuseBlown);
+	CHECK(fault.protection == 0);
+	CHECK(fault.batteryCurrent == net.Current(pack));
+}
+
+TEST_CASE("LV meters: NiFe capacity, temperature and health remain visible after a pack fuse trips")
+{
+	auto battery{nickel()};
+	auto start{physics::BatteryStart::Fixed(0.7, 12)};
+	start.capacitySOH = {0.8, 0.8};
+	REQUIRE(battery.Initialize(start));
+	Circuit net;
+	REQUIRE(net.AddBattery(battery, 1));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddLoad(Bus::control, 20));
+	REQUIRE(net.Update(true, 0.01));
+	auto const meters{net.ReadMeters(true)};
+	CHECK(meters.soc == Approx(70));
+	CHECK(meters.soh == Approx(80));
+	CHECK(meters.capacityAh == Approx(33.6));
+	CHECK(meters.temperatureC == Approx(12));
+	CHECK(meters.protection == 2);
+	CHECK_FALSE(meters.connected);
+	CHECK(meters.batteryCurrent == 0);
+}
+
+TEST_CASE("LV meters: BR trip precedes physical BAC dropout and reverses the charging indication")
+{
+	Circuit net;
+	REQUIRE(net.AddBattery(lead()));
+	auto const generator{net.AddSource(Bus::converter, 110, 0.1).value()};
+	REQUIRE(net.AddCharger(generator, chargerConfig()));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK(net.ReadMeters(true).charging);
+	REQUIRE(net.SetSource(generator, 94, 0.1));
+	REQUIRE(net.Update(true, 0.015));
+	auto const tripped{net.ReadMeters(true)};
+	CHECK(tripped.relayTripped);
+	CHECK(tripped.contactorClosed);
+	CHECK(tripped.fault);
+	CHECK_FALSE(tripped.charging);
+	CHECK(tripped.converterCurrent < -12);
+	REQUIRE(net.Update(true, 0.1));
+	CHECK_FALSE(net.ReadMeters(true).contactorClosed);
+	REQUIRE(net.SetReverseRelayFailed(true));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.ReadMeters(true).relayFailed);
+	CHECK(net.ReadMeters(true).fault);
+}
+
+TEST_CASE("LV meters: CSV keeps the sign and leaves uncalibrated field current empty")
+{
+	physics::LowVoltageMeters meters;
+	meters.batteryCurrent = -2.5;
+	meters.charging = true;
+	meters.valid = true;
+	CHECK(meters.CsvLine(1.25) == "1.25,0,-2.5,0,0,0,0,0,0,0,,0,0,0,0,0,1,0,0,0,0,0,1,0\n");
+	meters.fieldCalibrated = true;
+	meters.fieldCurrent = 2;
+	CHECK(meters.CsvLine(0) == "0,0,-2.5,0,0,0,0,0,0,0,2,0,0,0,0,0,1,0,0,0,0,0,1,0\n");
+	auto const header{physics::LowVoltageMeters::csvHeader};
+	CHECK(std::ranges::count(header, ',') == 23);
+	std::map<std::string, double> values;
+	physics::LowVoltageMeters::Channels([&values, &meters](char const *name, auto field) {
+		CHECK(values.emplace(name, meters.*field).second);
+	});
+	CHECK(values.at("aux_battery_current") == -2.5);
+	CHECK(values.at("aux_battery_charging") == 1);
+	CHECK(values.at("converter_field_current") == 2);
 }

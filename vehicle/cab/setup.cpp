@@ -1323,6 +1323,11 @@ bool TTrain::initialize_button(cParser &Parser, std::string const &Label, int co
 	    {"i-doorstep:", &occupied->Doors.step_enabled},
 	    {"i-mainpipelock:", &occupied->brakes.pipeLock.locked},
 	    {"i-battery:", &occupied->lowVoltage.Is24vAvailable()},
+	    {"i-auxcharging:", &AuxiliaryMeters().charging},
+	    {"i-auxfault:", &AuxiliaryMeters().fault},
+	    {"i-auxconnected:", &AuxiliaryMeters().connected},
+	    {"i-reversecurrent:", &AuxiliaryMeters().relayTripped},
+	    {"i-batterycontactor:", &AuxiliaryMeters().contactorClosed},
 	    {"i-cablight:", &Cabine[iCabn].bLight},
 	    {"i-compartmentlights:", &occupied->CompartmentLights.is_active},
 	};
@@ -1686,6 +1691,26 @@ bool TTrain::initialize_gauge(cParser &Parser, std::string const &Label, int con
 			m_controlmapper.insert(gauge, lookup->first);
 			return true;
 		}
+	}
+
+	auto const &meters{AuxiliaryMeters()};
+	std::unordered_map<std::string, double const *> const instruments{
+	    {"auxbatteryvoltage:", &meters.batteryVoltage},
+	    {"auxbatterycurrent:", &meters.batteryCurrent},
+	    {"auxbusvoltage:", &meters.controlVoltage},
+	    {"auxloadcurrent:", &meters.loadCurrent},
+	    {"convertervoltage:", &meters.converterVoltage},
+	    {"convertercurrent:", &meters.converterCurrent},
+	    {"converterrpm:", &meters.rpm},
+	    {"converterfieldcurrent:", &meters.fieldCurrent},
+	    {"converterinputcurrent:", &meters.inputCurrent},
+	};
+	if (auto const found{instruments.find(Label)}; found != instruments.end())
+	{
+		auto &gauge{Cabine[Cabindex].Gauge(-1)};
+		gauge.Load(Parser, DynamicObject);
+		gauge.AssignDouble(found->second);
+		return true;
 	}
 
 	// broadcast radio receiver

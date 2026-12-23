@@ -5,6 +5,7 @@
 #include "simulation/simulation.h"
 #include "simulation/simulationtime.h"
 #include "vehicle/Train.h"
+#include <type_traits>
 
 zmq_input::zmq_input()
 {
@@ -73,7 +74,14 @@ void zmq_input::poll()
 
                 auto chan_it = output_fields_map.find(chan_name);
                 if (chan_it != output_fields_map.end())
-                    peer_it->second.sopi_list.push_back(chan_it->second);
+                    peer_it->second.sopi_list.emplace_back(chan_it->second);
+                else {
+                    auto &channels{peer_it->second.sopi_list};
+                    Meters::Channels([&channels, &chan_name](char const *name, auto field) {
+                        if (chan_name == name)
+                            channels.emplace_back(field);
+                    });
+                }
             }
         }
         if (multipart[1] == zmq::message_t("REG_SIPO", 8)) {
@@ -183,8 +191,14 @@ void zmq_input::poll()
         msg.addmem(peerbuf, sizeof(peerbuf));
         msg.addstr("SOPI_DATA");
 
-        for (output_fields field : peer->second.sopi_list)
-            msg.add(pack_field(field));
+        for (auto const &channel : peer->second.sopi_list) {
+            msg.add(std::visit([this](auto field) {
+                if constexpr (std::is_same_v<decltype(field), output_fields>)
+                    return pack_field(field);
+                else
+                    return pack_float(simulation::Train ? static_cast<float>(simulation::Train->AuxiliaryMeters().*field) : 0.f);
+            }, channel));
+        }
 
         if (!msg.send(*sock, ZMQ_DONTWAIT))
             peer = peers.erase(peer);

@@ -14,6 +14,7 @@ http://mozilla.org/MPL/2.0/.
 #include "vehicle/Button.h"
 #include "vehicle/Gauge.h"
 #include "physics/components/wipers.h"
+#include "physics/components/lowvoltagemeters.h"
 #include "vehicle/enginestart.h"
 #include "vehicle/linebreaker.h"
 #include "audio/sound.h"
@@ -245,6 +246,7 @@ class TTrain {
     bool LoadMMediaFile(std::string const &asFileName);
     std::shared_ptr<dictionary_source> GetTrainState( dictionary_source const &Extraparameters );
     state_t get_state() const;
+    [[nodiscard]] physics::LowVoltageMeters const &AuxiliaryMeters() const;
 	inline float get_radiovolume() const { return m_radiovolume; }
     // basic_table interface
     inline

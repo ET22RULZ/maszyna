@@ -122,6 +122,8 @@ void TController::begin_physicslog()
 #if LOGPRESS == 1
     PhysicsLogs.begin( VehicleName, "t\tVel\tAcc\tPP\tVVP\tBP\tBVP\tCVP\n" );
 #endif
+    if (occupied && occupied->lowVoltage.HasCircuit())
+        PhysicsLogs.begin(VehicleName, physics::LowVoltageMeters::csvHeader, physicslog_writer::Format::lowVoltageCsv);
     PhysicsLogBegun = true;
 }
 
@@ -140,4 +142,6 @@ void TController::PhysicsLog() const
     line << occupied->brakes.reservoirAir << "\t" << occupied->brakes.distributor->GetCRP() << "\n";
     PhysicsLogs.append( VehicleName, line.str() );
 #endif
+    if (occupied->lowVoltage.HasCircuit())
+        PhysicsLogs.append(VehicleName, occupied->lowVoltage.Meters().CsvLine(ElapsedTime), physicslog_writer::Format::lowVoltageCsv);
 };

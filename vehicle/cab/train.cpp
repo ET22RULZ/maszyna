@@ -266,6 +266,13 @@ std::shared_ptr<dictionary_source> TTrain::GetTrainState(dictionary_source const
 	dict->insert("master", occupied->CabMaster());
 	// basic systems state data
 	dict->insert("battery", occupied->lowVoltage.Is24vAvailable());
+	if (occupied->lowVoltage.HasCircuit())
+	{
+		auto const &meters{AuxiliaryMeters()};
+		physics::LowVoltageMeters::Channels([&dict, &meters](char const *name, auto field) {
+			dict->insert(name, meters.*field);
+		});
+	}
 	dict->insert("linebreaker", controlled->lineBreaker.IsClosed());
 	dict->insert("main_init", controlled->lineBreaker.RemainingInitTime() < controlled->lineBreaker.config.initTime && controlled->lineBreaker.RemainingInitTime() > 0.0);
 	dict->insert("main_ready", false == controlled->lineBreaker.IsClosed() && fHVoltage > 0.0 && controlled->lineBreaker.IsInitialised());
@@ -450,6 +457,11 @@ void TTrain::SetRadioChannel(int const Channel)
 	Dynamic()->Mechanik->SetRadioChannel(Channel);
 }
 
+physics::LowVoltageMeters const &TTrain::AuxiliaryMeters() const
+{
+	return occupied->lowVoltage.Meters();
+}
+
 TTrain::state_t TTrain::get_state() const
 {
 	using enum VehicleSide;
@@ -482,7 +494,7 @@ TTrain::state_t TTrain::get_state() const
 	    static_cast<float>(pantographUnit->pantographAir.Pressure()),
 	    fHVoltage,
 	    {fHCurrent[controlled->TrainType() == train_type::emu ? 0 : 1], fHCurrent[2], fHCurrent[3]},
-	    ggLVoltage.GetValue(),
+	    occupied->lowVoltage.HasCircuit() ? static_cast<float>(AuxiliaryMeters().controlVoltage) : ggLVoltage.GetValue(),
 	    occupied->DistCounter(),
 	    static_cast<std::uint8_t>(RadioChannel()),
 	    btLampkaSpringBrakeActive.GetValue(),

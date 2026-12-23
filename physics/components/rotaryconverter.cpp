@@ -19,6 +19,8 @@ bool RotaryConverter::Initialize(Config const &definition)
 	auto const &c{definition};
 	auto const positive = {c.inertia, c.drag, c.motorConstant, c.motorResistance, c.generatorConstant,
 	                       c.generatorResistance, c.regulatedVoltage, c.currentLimit, c.fieldTime, c.fieldDecay};
+	if (!std::isfinite(c.fullFieldAmps) || c.fullFieldAmps < 0)
+		return false;
 	if (!std::ranges::all_of(positive, [](double value) { return std::isfinite(value) && value > 0; }))
 		return false;
 	RotaryConverter trial;

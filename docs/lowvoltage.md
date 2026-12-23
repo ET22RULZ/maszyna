@@ -582,3 +582,80 @@ Wired vehicles bypass the legacy voltage drain and end-of-step supply
 assignment. The coupling code sees local control and converter voltages.
 Trainline feedback into the local solver, vehicle file
 entries and persistence of the complete network remain outside this stage.
+
+## Stage 11. Cab instruments and diagnostics
+
+For a vehicle with a local circuit, `LowVoltageSupply::Meters()` holds
+one sample from the last successful network step. The cab, driver debug
+panel, Python screens, ZeroMQ and CSV use that sample. A rejected step
+keeps the previous numbers, clears `aux_valid` and sets `aux_fault`.
+Check validity before using a sample. Reading the instruments never
+advances the network.
+
+### Instrument connections
+
+These optional cab labels use the existing gauge and indicator syntax.
+The units are the values before the animation's scaling. Give the
+battery ammeter a centre zero and allow negative travel for charging.
+
+| Cab label | Python and ZeroMQ channel | Measurement |
+| --- | --- | --- |
+| `auxbatteryvoltage:` | `aux_battery_voltage` | V on the battery bus, before the main disconnect |
+| `auxbatterycurrent:` | `aux_battery_current` | A through the battery branches, positive for discharge, negative for charging |
+| `auxbusvoltage:` | `aux_bus_voltage` | V at the control bus, after cable losses |
+| `auxloadcurrent:` | `aux_load_current` | A drawn by all local loads, including coils, excluding transfers between buses and charging |
+| `convertervoltage:` | `converter_voltage` | V on the converter output bus |
+| `convertercurrent:` | `converter_current` | A from the selected generator, or total source current on that bus without a selector. Negative under reverse current |
+| `converterrpm:` | `converter_rpm` | Motor-generator shaft speed in rpm |
+| `converterfieldcurrent:` | `converter_field_current` | Calibrated excitation in A |
+| `converterinputcurrent:` | `converter_input_current` | A at the drive motor in the last solved interval |
+| `i-auxcharging:` | `aux_battery_charging` | Net current into the bank above the numerical tolerance of 10 nA |
+| `i-auxconnected:` | `aux_battery_connected` | An enabled pack with an intact fuse and a conducting path from the battery bus |
+| `i-reversecurrent:` | `reverse_current_relay` | BR has tripped |
+| `i-batterycontactor:` | `battery_contactor` | BAC armature closed, including its release delay |
+| `i-auxfault:` | `aux_fault` | Blown fuse, battery limit, BR trip or failure, or rejected network step |
+
+With the circuit installed, the existing `lvoltage:` and the existing
+`lv_voltage` output (including UART) follow the control bus. The battery
+can still show voltage with the disconnect open and the control bus dead.
+Vehicles without a circuit retain the old behaviour, dictionary and log
+files. The UART packet layout is unchanged.
+
+### Reading the results
+
+Use the channel names above as Python dictionary keys or in a ZeroMQ
+`REG_SOPI` request. ZeroMQ sends floats, including 0 or 1 for booleans.
+The additional channels are as follows.
+
+| Channel | Meaning |
+| --- | --- |
+| `aux_battery_soc`, `aux_battery_soh` | State of charge and capacity health in percent |
+| `aux_battery_capacity`, `aux_battery_temperature` | Remaining Ah and battery temperature in °C |
+| `aux_battery_protection` | 0 normal, 1 pack blocked at its operating limit, 2 pack or charger cable fuse open |
+| `aux_fuse_blown`, `reverse_current_relay_failed` | Any local fuse open, BR failure injected |
+| `converter_field_percent`, `converter_field_calibrated` | Excitation in percent and availability of its ampere scale |
+| `aux_valid` | A successful circuit sample is available for this step |
+
+The bank includes all registered battery strings. Remaining Ah and signed
+terminal currents add. SOC is weighted by present capacity, SOH and
+temperature by rated Ah. A terminal load can draw current while the main
+disconnect is open. The debug panel shows battery current separately from
+the charger cable current, whose positive direction is **towards** the battery.
+
+The rotary model regulates a fraction of full excitation. Set
+`RotaryConverter::Config::fullFieldAmps` to the rated full-field current
+to convert that fraction linearly to amperes. This scales the indication
+only. With zero (default), CSV leaves the field-current cell empty,
+the panel shows a percentage and numeric interfaces return zero with
+`converter_field_calibrated` false.
+
+### Recording
+
+Enable `physicslog.trains yes` or `physicslog yes` in the simulator settings.
+Alongside each logged vehicle with a local circuit, the driver writes
+`physicslog/<vehicle>.lv.csv` at the physics log cadence (nominally 50 ms).
+The file uses a comma separator, decimal point and elapsed seconds.
+The header in `LowVoltageMeters::csvHeader` defines the column order.
+`ReverseCurrentRelay` is the trip flag and `BatteryContactor` the actual
+contact state. Shorter transients may occur between log samples. Existing
+`.dat` files and the black-box tape format keep their column order.

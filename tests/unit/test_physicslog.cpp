@@ -238,3 +238,18 @@ TEST_CASE("physicslog: what is kept is written when the writer goes") {
 	}
 	CHECK(folder.read("ST44-001") == std::string{header} + "0.0500 0.0000\r\n");
 }
+
+TEST_CASE("physicslog: auxiliary CSV and legacy DAT for one vehicle are independent")
+{
+	log_folder folder{"auxiliary"};
+	physicslog_writer logs{folder.path(), std::chrono::hours{1}};
+	constexpr auto csv{physicslog_writer::Format::lowVoltageCsv};
+	logs.begin("EU07:1", header);
+	logs.begin("EU07:1", "Time,BatteryCurrent\n", csv);
+	logs.append("EU07:1", "0.05,-5\n", csv);
+	logs.append("EU07:1", "0.05 0.0\n");
+	logs.flush();
+	CHECK(folder.read("EU07_1") == std::string{header} + "0.05 0.0\n");
+	CHECK(logs.file("EU07:1", csv).filename() == "EU07_1.lv.csv");
+	CHECK(log_folder::read_file(logs.file("EU07:1", csv)) == "Time,BatteryCurrent\n0.05,-5\n");
+}

@@ -2,6 +2,8 @@
 
 #include <zmq_addon.hpp>
 #include "input/command.h"
+#include "physics/components/lowvoltagemeters.h"
+#include <variant>
 
 class zmq_input
 {
@@ -53,9 +55,11 @@ class zmq_input
         value // one command; press event, value of specified byte passed as param1
     };
 
+    using Meters = physics::LowVoltageMeters;
+    using Channel = std::variant<output_fields, double Meters::*, bool Meters::*, int Meters::*>;
     struct peer_state {
         float update_interval;
-        std::vector<output_fields> sopi_list;
+        std::vector<Channel> sopi_list;
         std::vector<std::tuple<input_type, user_command, user_command, bool>> sipo_list;;
         std::chrono::time_point<std::chrono::high_resolution_clock> last_update;
     };

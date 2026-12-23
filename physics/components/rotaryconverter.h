@@ -30,6 +30,7 @@ class RotaryConverter
 		double fieldTime{}; // seconds for full excitation at full voltage error
 		double fieldDecay{}; // seconds, unpowered field time constant
 		bool allowReverse{}; // a separate contact must isolate a reversible generator
+		double fullFieldAmps{}; // optional calibration at full excitation, zero if unknown
 	};
 
 	struct State

@@ -1012,9 +1012,11 @@ void TTrain::updateEngineGauges()
 	// Winger 140404 - woltomierz NN
 	if (ggLVoltage.SubModel)
 	{
-		// NOTE: since we don't have functional converter object, we're faking it here by simple check whether converter is on
-		// TODO: implement object-based circuits and power systems model so we can have this working more properly
-		ggLVoltage.UpdateValue(static_cast<float>(std::max(occupied->lowVoltage.Is110vAvailable() ? occupied->lowVoltage.config.nominalBatteryVoltage : 0.0, occupied->lowVoltage.Is24vAvailable() ? occupied->lowVoltage.BatteryVoltage() : 0.0)));
+		auto const &supply{occupied->lowVoltage};
+		auto const volts{supply.HasCircuit() ? supply.Meters().controlVoltage
+		                                    : std::max(supply.Is110vAvailable() ? supply.config.nominalBatteryVoltage : 0.0,
+		                                               supply.Is24vAvailable() ? supply.BatteryVoltage() : 0.0)};
+		ggLVoltage.UpdateValue(static_cast<float>(volts));
 		ggLVoltage.Update();
 	}
 

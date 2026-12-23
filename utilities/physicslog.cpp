@@ -41,7 +41,7 @@ void keep_last(std::string &Text, std::size_t const Most) {
 // the name of the file of the log Name, its extension too. what no file name may have on Windows is replaced, on every
 // system, so the logs are named alike everywhere: a spawned vehicle is named <spawn>:<number>, and on NTFS "a:1.dat"
 // isn't even an error but the stream 1.dat of the file a, which nothing lists
-std::string file_name(std::string const &Name) {
+std::string file_name(std::string const &Name, physicslog_writer::Format const format) {
 	std::string name{Name};
 	for (auto &character : name) {
 		if (static_cast<unsigned char>(character) < 0x20 || std::string_view{R"(<>:"/\|?*)"}.find(character) != std::string_view::npos)
@@ -54,7 +54,7 @@ std::string file_name(std::string const &Name) {
 	std::ranges::transform(stem, stem.begin(), [](unsigned char const Character) { return static_cast<char>(std::toupper(Character)); });
 	if (auto const numbered{stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1' && stem[3] <= '9'}; numbered || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL")
 		name.insert(0, 1, '_');
-	return name + ".dat";
+	return name.append(format == physicslog_writer::Format::lowVoltageCsv ? ".lv.csv" : ".dat");
 }
 
 // told in the log of the simulator, if there's the memory for it
@@ -79,18 +79,18 @@ physicslog_writer::~physicslog_writer() {
 	}
 }
 
-void physicslog_writer::begin(std::string const &Name, std::string_view const Header) {
+void physicslog_writer::begin(std::string const &Name, std::string_view const Header, Format const format) {
 	std::scoped_lock lock{m_mutex};
-	auto &lines{m_pending[Name]};
+	auto &lines{m_pending[{Name, format}]};
 	lines.fresh = true;
 	lines.header.assign(Header);
 	lines.text.clear();
 	start();
 }
 
-void physicslog_writer::append(std::string const &Name, std::string_view const Line) {
+void physicslog_writer::append(std::string const &Name, std::string_view const Line, Format const format) {
 	std::scoped_lock lock{m_mutex};
-	m_pending[Name].text.append(Line);
+	m_pending[{Name, format}].text.append(Line);
 	start();
 }
 
@@ -135,8 +135,8 @@ void physicslog_writer::stop() {
 	flush_safely();
 }
 
-std::filesystem::path physicslog_writer::file(std::string const &Name) const {
-	auto const name{file_name(Name)};
+std::filesystem::path physicslog_writer::file(std::string const &Name, Format const format) const {
+	auto const name{file_name(Name, format)};
 #ifdef _WIN32
 	// in the code page of the system, as the standard library would convert it, but with the bytes not of it replaced
 	// instead of an exception thrown: a vehicle of a scenery written in 1250 on a Windows set to UTF-8, say
@@ -153,8 +153,8 @@ std::filesystem::path physicslog_writer::file(std::string const &Name) const {
 #endif
 }
 
-std::string physicslog_writer::shown(std::string const &Name) const {
-	return m_shownfolder + '/' + file_name(Name);
+std::string physicslog_writer::shown(std::string const &Name, Format const format) const {
+	return m_shownfolder + '/' + file_name(Name, format);
 }
 
 void physicslog_writer::start() {
@@ -193,7 +193,7 @@ void physicslog_writer::flush_safely() noexcept {
 }
 
 void physicslog_writer::write() {
-	std::map<std::string, pending, std::less<>> taken;
+	decltype(m_pending) taken;
 	{
 		std::scoped_lock lock{m_mutex};
 		taken.swap(m_pending);
@@ -202,7 +202,7 @@ void physicslog_writer::write() {
 		return;
 	std::error_code error;
 	std::filesystem::create_directories(m_folder, error);
-	std::map<std::string, pending, std::less<>> failed;
+	decltype(m_pending) failed;
 	for (auto &[name, lines] : taken) {
 		if (lines.text.empty() && false == lines.fresh)
 			continue;
@@ -217,11 +217,11 @@ void physicslog_writer::write() {
 		}
 		if (written) {
 			if (m_failed.erase(name) > 0)
-				WriteLog("Physics log: " + shown(name) + " written again");
+				WriteLog("Physics log: " + shown(name.first, name.second) + " written again");
 			continue;
 		}
 		if (m_failed.insert(name).second)
-			ErrorLog("Bad physics log: " + problem + " " + shown(name) + ", its last lines are kept for the next try");
+			ErrorLog("Bad physics log: " + problem + " " + shown(name.first, name.second) + ", its last lines are kept for the next try");
 		failed.try_emplace(name, std::move(lines));
 	}
 	if (failed.empty())
@@ -242,8 +242,8 @@ void physicslog_writer::write() {
 	}
 }
 
-bool physicslog_writer::write_log(std::string const &Name, pending const &Lines) const {
-	auto const path{file(Name)};
+bool physicslog_writer::write_log(Key const &key, pending const &Lines) const {
+	auto const path{file(key.first, key.second)};
 	std::error_code error;
 	// how long it was, to be cut back to if the lines are written in part only, a disk filling up say: else they'd be
 	// written twice, the next time

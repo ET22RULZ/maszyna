@@ -106,8 +106,15 @@ void LowVoltageSupply::SwitchWindowHeat(bool const enabled)
 bool LowVoltageSupply::UpdateCircuit(double const seconds, std::span<LowVoltageCircuit::SwitchEvent const> const events)
 {
 	circuitSettled = circuit.Update(batteryOn, seconds, events);
-	if (!circuitSettled || !HasCircuit())
+	if (!HasCircuit())
 		return circuitSettled;
+	if (!circuitSettled)
+	{
+		meters.valid = false;
+		meters.fault = true;
+		return false;
+	}
+	meters = circuit.ReadMeters(batteryOn);
 	batteryVoltage = circuit.Reading(LowVoltageBus::battery).voltage;
 	// These historical names refer to the control and converter circuits, irrespective of nominal voltage.
 	SetSupply(circuit.Reading(LowVoltageBus::control).voltage, circuit.Reading(LowVoltageBus::converter).voltage > 0);

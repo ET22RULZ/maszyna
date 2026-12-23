@@ -12,6 +12,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/auxiliarybattery.h"
 #include "physics/components/contactor.h"
 #include "physics/components/lowvoltagebus.h"
+#include "physics/components/lowvoltagemeters.h"
 #include "physics/components/rotaryconverter.h"
 
 #include <array>
@@ -214,6 +215,7 @@ class LowVoltageCircuit
 
 	// Opening the disconnect breaks links to the battery bus. Local terminal loads stay connected.
 	bool Update(bool batteryOn, double seconds = 0, std::span<SwitchEvent const> events = {}, unsigned iterationLimit = 64);
+	[[nodiscard]] LowVoltageMeters ReadMeters(bool batteryOn) const;
 	[[nodiscard]] Balance const &LastBalance() const { return balance; }
 	[[nodiscard]] bool Empty() const { return branches.empty(); }
 	[[nodiscard]] LowVoltageReading const &Reading(Bus bus) const { return readings.at(static_cast<std::size_t>(bus)); }

@@ -38,6 +38,7 @@ class LowVoltageSupply
 	[[nodiscard]] LowVoltageCircuit const &Circuit() const { return circuit; }
 	[[nodiscard]] bool HasCircuit() const { return !circuit.Empty(); }
 	// On failure the previous readings remain available. The vehicle can inspect the status after its step.
+	[[nodiscard]] LowVoltageMeters const &Meters() const { return meters; }
 	[[nodiscard]] bool CircuitSettled() const { return circuitSettled; }
 	bool UpdateCircuit(double seconds = 0, std::span<LowVoltageCircuit::SwitchEvent const> events = {});
 
@@ -154,6 +155,7 @@ class LowVoltageSupply
 	RadioMode radioMode{RadioMode::idle};
 	void command(Device device, bool enabled, int channel = 0);
 	LowVoltageCircuit circuit;
+	LowVoltageMeters meters;
 	bool circuitSettled{true};
 	bool batteryOn{false};
 	double batteryVoltage{0.0};

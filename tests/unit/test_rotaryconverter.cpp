@@ -3,6 +3,7 @@
 
 #include <array>
 #include <limits>
+#include <numbers>
 
 namespace
 {
@@ -184,4 +185,26 @@ TEST_CASE("rotary converter: invalid data and failed solves leave the shaft, fie
 		REQUIRE(replay.Update(true, 0.01));
 	CHECK(replay.Rotary()->Speed() == Approx(net.Rotary()->Speed()).epsilon(1e-10));
 	CHECK(replay.Rotary()->Field() == Approx(net.Rotary()->Field()).epsilon(1e-10));
+}
+
+TEST_CASE("LV meters: calibrated field and motor input current use the solved machine operating point")
+{
+	Circuit net;
+	auto config{machine()};
+	config.fullFieldAmps = -1;
+	CHECK_FALSE(net.AddRotaryConverter(config));
+	config.fullFieldAmps = 3;
+	REQUIRE(net.AddRotaryConverter(config));
+	REQUIRE(net.SetRotarySupply(3000));
+	REQUIRE(net.Update(true, 0.01));
+	auto const meters{net.ReadMeters(true)};
+	CHECK(meters.inputCurrent == Approx(net.LastBalance().rotary.inputJ / 30));
+	CHECK(meters.fieldCalibrated);
+	CHECK(meters.fieldCurrent == Approx(net.Rotary()->Field() * 3));
+	CHECK(meters.fieldPercent == Approx(net.Rotary()->Field() * 100));
+	CHECK(meters.rpm == Approx(net.Rotary()->Speed() * 30 / std::numbers::pi));
+	REQUIRE(net.SetRotarySupply(0));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.ReadMeters(true).inputCurrent == 0);
+	CHECK(net.ReadMeters(true).rpm > 0);
 }

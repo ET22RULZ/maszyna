@@ -933,12 +933,29 @@ debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
     Output.emplace_back( m_buffer.data(), Global.UITextColor );
 
     auto const &circuit{physics.lowVoltage.Circuit()};
-    if (auto const *machine = circuit.Rotary()) {
-        auto const &bus{circuit.Reading(::physics::LowVoltageBus::converter)};
-        Output.emplace_back(std::format("{} {:.0f} rpm   {} {:.1f}%   {} {:.1f} V   {:.1f} A",
-                                       STR("Motor-generator"), machine->Speed() * 30 / std::numbers::pi,
-                                       STR("Field"), machine->Field() * 100, STR("Converter bus"), bus.voltage,
-                                       bus.sourceCurrent), Global.UITextColor);
+    if (physics.lowVoltage.HasCircuit()) {
+        auto const &meters{physics.lowVoltage.Meters()};
+        auto const status{meters.connected ? STR("Connected") : STR("Disconnected")};
+        Output.emplace_back(std::format("{}  {:.2f} V  {:+.2f} A  {}  {}",
+                                        STR("Auxiliary battery"), meters.batteryVoltage, meters.batteryCurrent, status,
+                                        meters.charging ? STR("Charging") : ""), Global.UITextColor);
+        Output.emplace_back(std::format("SOC {:.1f}%  SOH {:.1f}%  {:.2f} Ah  {:.1f} °C",
+                                        meters.soc, meters.soh, meters.capacityAh, meters.temperatureC), Global.UITextColor);
+        Output.emplace_back(std::format("{} {:.2f} V  {} {:.2f} A   {} {:.2f} V  {:+.2f} A",
+                                        STR("Control bus"), meters.controlVoltage, STR("Total load"), meters.loadCurrent,
+                                        STR("Converter bus"), meters.converterVoltage, meters.converterCurrent), Global.UITextColor);
+        if (!meters.valid)
+            Output.emplace_back(STR("LV readings unavailable or stale"), Global.UITextColor);
+        if (meters.fuseBlown)
+            Output.emplace_back(STR("LV fuse blown"), Global.UITextColor);
+        if (meters.protection == 1)
+            Output.emplace_back(STR("Battery limit reached"), Global.UITextColor);
+        if (circuit.Rotary()) {
+            auto const field{meters.fieldCalibrated ? std::format("{:.2f} A", meters.fieldCurrent) : std::string{}};
+            Output.emplace_back(std::format("{} {:.0f} rpm   {} {:.1f}% {}   {} {:.2f} A",
+                                            STR("Motor-generator"), meters.rpm, STR("Field"), meters.fieldPercent,
+                                            field, STR("Input"), meters.inputCurrent), Global.UITextColor);
+        }
     }
     if (auto const *pump = circuit.Compressor()) {
         Output.emplace_back(std::format("{} {:.0f} rpm   {:.1f} A   {:.2f} L/s   {:.2f} bar{}{}",
@@ -953,8 +970,9 @@ debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
                                        circuit.FuseBlown(charge->cable) ? STR(" (fuse blown)") : ""), Global.UITextColor);
         if (charge->bac) {
             auto const status{charge->tripped ? STR("Tripped") : STR("Ready")};
-            Output.emplace_back(std::format("BR  {}   {:.1f} ms", charge->failed ? STR("Failed") : status,
-                                           charge->reverseSeconds * 1000), Global.UITextColor);
+            Output.emplace_back(std::format("BR  {}   {:.1f} ms   BAC  {}", charge->failed ? STR("Failed") : status,
+                                           charge->reverseSeconds * 1000,
+                                           physics.lowVoltage.Meters().contactorClosed ? STR("Closed") : STR("Open")), Global.UITextColor);
         }
     }
     if (circuit.CoilCount() > 0) {
