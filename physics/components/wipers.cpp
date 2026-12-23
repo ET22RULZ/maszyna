@@ -102,34 +102,63 @@ bool Wipers::isActive(int const wiper, WiperSupply const &supply) const
 	return false;
 }
 
+bool Wipers::MotorRequested(WiperSupply const &supply) const
+{
+	if (config.drive != WiperDrive::electric)
+		return false;
+	for (int i = 0; i < Count(); ++i)
+	{
+		if (i < controlCount && cutOff[i])
+			continue;
+		auto const &arm{arms[i]};
+		if (!isActive(i, supply))
+		{
+			if (arm.position > 0)
+				return true; // return to park
+			continue;
+		}
+		auto const position{arm.position > 0 ? arm.workingPosition : currentPosition(i)};
+		auto const &scheme{config.schemes[position]};
+		if (arm.returning ? arm.outTimer >= scheme.outBackDelay : arm.parkTimer >= scheme.interval)
+			return true;
+	}
+	return false;
+}
+
 // a stroke on the drive: out after the interval in the park position, back after the wait at the far end
-WiperMotion Wipers::stepDriven(Arm &arm, int const wiper, bool const active, double const dt) const
+WiperMotion Wipers::stepDriven(Arm &arm, int const wiper, bool const active, double const dt, double const speed) const
 {
 	auto const pneumatic{config.drive == WiperDrive::pneumatic};
+	if (!pneumatic && speed >= 0 && arm.position == 0)
+	{
+		arm.workingPosition = currentPosition(wiper);
+		arm.returning = false;
+	}
 	// an electric wiper finishes a stroke by the position it started it in, the air follows the switch at once
 	auto const &scheme{config.schemes[pneumatic ? currentPosition(wiper) : arm.workingPosition]};
 	WiperMotion motion;
+	auto const travel{pneumatic || speed < 0 ? dt : dt * speed};
 	arm.outTimer += dt;
 	arm.parkTimer += dt;
-	if (false == active && arm.position <= 0.0)
+	if ((speed >= 0 && !pneumatic && (travel == 0 || scheme.strokeTime <= 0)) || (false == active && arm.position <= 0.0))
 	{
 		return motion;
 	}
 	if (false == active)
 	{
 		// an electric wiper switched off goes back to the park position
-		arm.position = std::max(0.0, arm.position - 1.0 / scheme.strokeTime * dt);
+		arm.position = std::max(0.0, arm.position - 1.0 / scheme.strokeTime * travel);
 		return motion;
 	}
 	if (arm.position < 1.0 && false == arm.returning && arm.parkTimer > scheme.interval)
 	{
 		motion.strokeOut = true;
-		arm.position = std::min(1.0, arm.position + 1.0 / scheme.strokeTime * dt);
+		arm.position = std::min(1.0, arm.position + 1.0 / scheme.strokeTime * travel);
 	}
 	if (arm.position > 0.0 && arm.returning && arm.outTimer > scheme.outBackDelay)
 	{
 		motion.strokeBack = true;
-		arm.position = std::max(0.0, arm.position - 1.0 / scheme.strokeTime * dt);
+		arm.position = std::max(0.0, arm.position - 1.0 / scheme.strokeTime * travel);
 	}
 	if (arm.position >= 1.0)
 	{
@@ -203,7 +232,7 @@ std::vector<WiperMotion> const &Wipers::Update(WiperSupply const &supply, double
 			arm.parkTimer += dt;
 			continue;
 		}
-		motions[wiper] = stepDriven(arm, wiper, active, dt);
+		motions[wiper] = stepDriven(arm, wiper, active, dt, supply.motorSpeed);
 	}
 	return motions;
 }

@@ -967,3 +967,128 @@ TEST_CASE("auxiliary compressor: pantograph valve commands draw real winding cur
 	REQUIRE(net.Update(true, 0.1));
 	CHECK_FALSE(net.OperateValve(Valve::front, false));
 }
+
+TEST_CASE("LV equipment: a cold bulb heats, follows the voltage law and cools after disconnection")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::control, 110, 0.1).value()};
+	auto const lamp{net.AddBulb(Bus::control, {110, 110, 0.1, 0.08}).value()};
+	REQUIRE(net.Update(true));
+	CHECK(net.Current(lamp) == Approx(110.0 / 11.1));
+	CHECK(net.Output(lamp) == 0);
+	REQUIRE(net.Update(true, 0.08));
+	CHECK(net.Output(lamp) > 0);
+	CHECK(net.Output(lamp) < 0.1);
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.Current(lamp) == Approx(1).epsilon(0.001));
+	CHECK(net.Output(lamp) == Approx(std::pow(net.Reading(Bus::control).voltage / 110, 3.4)));
+	checkChargerBalance(net);
+	REQUIRE(net.SetSource(source, 85, 0.1));
+	REQUIRE(net.Update(true, 2));
+	auto const dim{net.Output(lamp)};
+	CHECK(dim == Approx(std::pow(net.Reading(Bus::control).voltage / 110, 3.4)));
+	CHECK(dim < 0.5);
+	REQUIRE(net.SetEnabled(lamp, false));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(lamp) == 0);
+	CHECK(net.Output(lamp) > 0);
+	CHECK(net.Output(lamp) < dim);
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.Output(lamp) < 1e-10);
+}
+
+TEST_CASE("LV equipment: the auxiliary compressor dims a warm bulb while a regulated LED maintains output")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.01));
+	auto const lamp{net.AddBulb(Bus::control, {100, 100, 0.1, 0.04}).value()};
+	auto const led{net.AddPowerLoad(Bus::control, 40, 75).value()};
+	REQUIRE(net.AddAuxiliaryCompressor(pumpConfig()));
+	REQUIRE(net.SetCompressorSupply(false, 0, 6));
+	REQUIRE(net.Update(true, 2));
+	auto const before{net.Output(lamp)};
+	auto const ledIdle{net.Current(led)};
+	REQUIRE(net.SetCompressorSupply(true, 0, 6));
+	REQUIRE(net.Update(true, 0.2));
+	auto const dip{net.Output(lamp)};
+	CHECK(dip < before * 0.9);
+	CHECK(net.Output(led) == Approx(1));
+	CHECK(net.Current(led) > ledIdle);
+	auto const &pump{*net.Compressor()};
+	CHECK(net.Current(pack) == Approx(net.Current(lamp) + net.Current(led) + net.Current(pump.motor) + net.Current(pump.contactor)));
+	checkChargerBalance(net);
+	REQUIRE(net.Update(true, 3));
+	CHECK(net.Output(lamp) > dip);
+	REQUIRE(net.Update(false, 1));
+	CHECK(net.Output(led) == 0);
+	CHECK(net.Output(lamp) < 1e-10);
+	CHECK(net.Current(pack) == 0);
+}
+
+TEST_CASE("LV equipment: regulated lamps fold back below the knee and window heat follows voltage squared")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const led{net.AddPowerLoad(Bus::control, 80, 80).value()};
+	auto const heater{net.AddLoad(Bus::control, 50).value()};
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Output(led) == Approx(1));
+	REQUIRE(net.SetSource(source, 40, 0.1));
+	REQUIRE(net.Update(true, 0.1));
+	auto const volts{net.Reading(Bus::control).voltage};
+	CHECK(net.Output(led) == Approx(volts * volts / 6400));
+	CHECK(net.Current(heater) * volts == Approx(volts * volts / 50));
+	checkChargerBalance(net);
+}
+
+TEST_CASE("LV equipment: two drives start together, slow down under sag and cannot backfeed a dead bus")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const hasler{net.AddMotor(Bus::control, {100, 10, 0.5, 0.002, 0.25}).value()};
+	auto const wiper{net.AddMotor(Bus::control, {100, 5, 0.5, 0.004, 0.5}).value()};
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(source) > 25);
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.Output(hasler) == Approx(1).epsilon(0.002));
+	CHECK(net.Output(wiper) == Approx(1).epsilon(0.002));
+	CHECK(net.Current(source) == Approx(1.5));
+	REQUIRE(net.SetSource(source, 50, 0.1));
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.Output(hasler) < 0.5);
+	CHECK(net.Output(wiper) > 0.45);
+	REQUIRE(net.SetEnabled(source, false));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(hasler) == 0);
+	CHECK(net.Current(wiper) == 0);
+	CHECK(net.Output(wiper) > 0);
+	CHECK(net.Reading(Bus::control).voltage == 0);
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Output(hasler) == 0);
+	CHECK(net.Output(wiper) == 0);
+}
+
+TEST_CASE("LV equipment: invalid profiles, cold fuse trips and failed steps do not leave partial changes")
+{
+	Circuit net;
+	CHECK_FALSE(net.AddBulb(Bus::control, {100, 10, 0, 0.05}));
+	CHECK_FALSE(net.AddBulb(Bus::control, {100, 10, 0.1, -0.05}));
+	CHECK_FALSE(net.AddMotor(Bus::control, {100, 100, 0.5, 0.002, 1}));
+	CHECK_FALSE(net.AddMotor(Bus::control, {100, 10, 0.5, 0, 1}));
+	CHECK(net.Empty());
+	REQUIRE(net.AddSource(Bus::control, 100, 0.1));
+	auto const lamp{net.AddBulb(Bus::control, {100, 100, 0.1, 0.08}, 5).value()};
+	auto const second{net.AddBulb(Bus::control, {100, 100, 0.1, 0.08}).value()};
+	auto const drive{net.AddMotor(Bus::control, {100, 10, 0.5, 0.002, 0.25}).value()};
+	std::array<Circuit::SwitchEvent, 1> const invalid{{{0.4, 999, false}}};
+	CHECK_FALSE(net.Update(true, 1, invalid));
+	CHECK_FALSE(net.FuseBlown(lamp));
+	CHECK(net.Output(second) == 0);
+	CHECK(net.Output(drive) == 0);
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.FuseBlown(lamp));
+	CHECK(net.Output(lamp) == 0);
+	CHECK(net.Output(second) > 0.9);
+	CHECK(net.Output(drive) > 0.9);
+}

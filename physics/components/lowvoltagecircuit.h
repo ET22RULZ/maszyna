@@ -177,6 +177,29 @@ class LowVoltageCircuit
 	// An unwired valve follows the existing instantaneous command.
 	[[nodiscard]] bool OperateValve(PantographValve valve, bool command, bool fitted = true);
 
+	struct BulbConfig
+	{
+		double volts{};
+		double watts{};
+		double coldFraction{}; // Rcold / Rrated
+		double thermalTime{}; // seconds
+		double exponent{3.4};
+	};
+	struct MotorConfig
+	{
+		double volts{};
+		double resistance{}; // armature and leads, ohm
+		double constant{}; // Nm/A and V/(rad/s)
+		double inertia{}; // kg m^2
+		double torque{}; // constant shaft load, Nm
+	};
+	[[nodiscard]] std::optional<BranchId> AddBulb(Bus bus, BulbConfig const &config, double fuseAmps = 0);
+	[[nodiscard]] std::optional<BranchId> AddMotor(Bus bus, MotorConfig const &config, double fuseAmps = 0);
+	enum class LoadType { none, resistor, bulb, regulated, motor, current };
+	[[nodiscard]] LoadType TypeOfLoad(BranchId id) const;
+	// Relative brightness for bulbs and regulated lamps, relative speed for DC drives.
+	[[nodiscard]] double Output(BranchId id) const;
+
 	// The circuit owns the initialized pack. All its sections form one series string.
 	[[nodiscard]] std::optional<BranchId> AddBattery(Battery battery, double fuseAmps = 0);
 	[[nodiscard]] Battery const &BatteryAt(BranchId id) const;
@@ -288,6 +311,24 @@ class LowVoltageCircuit
 	void prepareCompressor();
 	[[nodiscard]] bool advanceCompressor(double duration);
 	[[nodiscard]] double compressorStep() const;
+
+	struct Filament
+	{
+		BranchId branch;
+		BulbConfig config;
+		double heat{}; // normalized temperature rise
+	};
+	struct Drive
+	{
+		BranchId branch;
+		MotorConfig config;
+		double speed{}; // rad/s
+	};
+	std::vector<Filament> bulbs;
+	std::vector<Drive> drives;
+	[[nodiscard]] bool advanceLoads(double seconds);
+	[[nodiscard]] double loadStep(double limit) const;
+	[[nodiscard]] bool selectMotorRegions(bool batteryOn);
 
 	struct Pack
 	{

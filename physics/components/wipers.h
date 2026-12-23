@@ -52,6 +52,7 @@ struct WiperSupply
 	int cabActive{0}; // the cab the common switch is used from, 0 none
 	bool batteryOn{false}; // the power of the electric drive
 	double mainReservoirPressure{0.0}; // the air of the pneumatic drive [bar]
+	double motorSpeed{-1}; // relative to rated speed, negative for the original drive
 };
 
 // what a wiper did in the step, for the sounds of the vehicle
@@ -111,6 +112,7 @@ class Wipers
 	// when let go. only a pneumatic wiper whose air doesn't drive it now moves by hand
 	void HoldHandle(int wiper, bool state) { handleHeld[wiper] = state; }
 
+	[[nodiscard]] bool MotorRequested(WiperSupply const &supply) const;
 	// the step of the arms, by dt [s]; returns what each did
 	std::vector<WiperMotion> const &Update(WiperSupply const &supply, double dt);
 
@@ -144,7 +146,7 @@ class Wipers
 	int currentPosition(int wiper) const { return HasOwnSwitch(wiper) ? selectors[wiper] : selector; }
 	int lastPosition() const { return std::max(config.positions - 1, 0); }
 	bool isActive(int wiper, WiperSupply const &supply) const;
-	WiperMotion stepDriven(Arm &arm, int wiper, bool active, double dt) const;
+	WiperMotion stepDriven(Arm &arm, int wiper, bool active, double dt, double speed) const;
 	void stepByHand(Arm &arm, bool held, double dt) const;
 
 	std::vector<Arm> arms;

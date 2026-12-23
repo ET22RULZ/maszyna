@@ -252,7 +252,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			continue;
 		if (seconds == 0)
 			return true;
-		if (!advanceCompressor(duration) || !advanceRotary(duration) || !commitPacks(duration))
+		if (!advanceCompressor(duration) || !advanceRotary(duration) || !advanceLoads(duration) || !commitPacks(duration))
 			return false;
 		for (auto &coil : windings)
 		{
@@ -279,11 +279,12 @@ bool LowVoltageCircuit::advance(bool const batteryOn, double const seconds, unsi
 	auto limit{rotary ? std::min(maxStep, rotary->model.maxStep()) : maxStep};
 	if (pump)
 		limit = std::min(limit, compressorStep());
-	if ((!rotary && packs.empty() && windings.empty()) || seconds <= limit)
+	limit = loadStep(limit);
+	if ((!rotary && packs.empty() && windings.empty() && bulbs.empty() && drives.empty()) || seconds <= limit)
 		return advanceInterval(batteryOn, seconds, iterationLimit);
 	// Divide a long frame evenly. Avoid a trailing epsilon-sized pulse after an exact multiple.
 	auto const count{std::ceil(seconds / limit)};
-	if (count > std::numeric_limits<unsigned>::max())
+	if (!std::isfinite(count) || count > std::numeric_limits<unsigned>::max())
 		return false;
 	auto const dt{seconds / count};
 	for (unsigned i = 0; i < static_cast<unsigned>(count); ++i)
@@ -323,6 +324,8 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 		return false;
 	// Topology never changes during a solve. Keep the addresses of the registered packs stable.
 	std::ranges::move(trial.windings, windings.begin());
+	std::ranges::move(trial.bulbs, bulbs.begin());
+	std::ranges::move(trial.drives, drives.begin());
 	rotary = trial.rotary;
 	charger = trial.charger;
 	if (pump)

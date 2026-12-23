@@ -1151,6 +1151,7 @@ public:
     int LightsSwitchedOn( VehicleEnd End ) const;
     // the factor of the intensity of the headlights by the dimming and the high beam switches (DimHeadlights, HighBeamLights)
     double HeadlightsMultiplier() const;
+    float LampLevel(VehicleEnd end, int lamp) const;
     // the colour of the headlights, 0..1
     glm::vec3 HeadlightsColor() const;
     double radius() const;

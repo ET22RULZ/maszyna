@@ -51,42 +51,32 @@ void place_light( light_array::light_record &Light ) {
     }
 }
 
-// the intensity, the state and the colour of the light set of a vehicle with its low voltage on
-void lightPowered( light_array::light_record &light ) {
-
-    // with power on, the intensity depends on the state of activated switches
-    // first we cross-check the list of enabled lights with the lights installed in the vehicle...
-    auto const lights { light.owner->LightsSwitchedOn( static_cast<VehicleEnd>( light.index ) ) & light.owner->LightList( static_cast<VehicleEnd>( light.index ) ) };
-    // ...then check their individual state
-    light.count = 0
-        + ( ( lights & light::headlight_left  ) ? 1 : 0 )
-        + ( ( lights & light::headlight_right ) ? 1 : 0 )
-        + ( ( lights & light::headlight_upper ) ? 1 : 0 )
-        + ( ( lights & light::highbeamlight_left ) ? 1: 0)
-        + ( ( lights & light::highbeamlight_right ) ? 1 : 0);
-
-    // set intensity
-    if( light.count > 0 ) {
-		bool isEnabled = EndOf( light.index ) == VehicleEnd::front ? !light.owner->HeadlightsAoff : !light.owner->HeadlightsBoff;
-
-		light.intensity = std::max(0.0f, std::log((float)light.count + 1.0f));
-		auto const multiplier{light.owner->HeadlightsMultiplier()};
-		if (isEnabled)
-			light.intensity *= static_cast<float>(multiplier);
-		else
-			light.intensity = 0.0f;
-
-        // TBD, TODO: intensity can be affected further by other factors
-        light.state = light_array::LampsLit( lights );
-
-        light.color = light.owner->HeadlightsColor();
-
-		light.state *= multiplier;
-    }
-    else {
-        light.intensity = 0.0f;
-        light.state = glm::vec3{ 0.f };
-    }
+// Keep each beam independent. The switch can already be off while a hot
+// filament still lights the track. Both renderers use the same weights.
+void updateLamps(light_array::light_record &record) {
+    auto const end{EndOf(record.index)};
+    auto const installed{record.owner->LightList(end)};
+    auto const level = [&record, installed, end](int const lamp) {
+        if ((installed & lamp) == 0)
+            return 0.f;
+        auto const output{record.owner->LampLevel(end, lamp)};
+        return output > 0.0001f ? output : 0.f;
+    };
+    auto const left{level(light::headlight_left)};
+    auto const right{level(light::headlight_right)};
+    auto const upper{level(light::headlight_upper)};
+    auto const highLeft{level(light::highbeamlight_left)};
+    auto const highRight{level(light::highbeamlight_right)};
+    record.count = (left > 0) + (right > 0) + (upper > 0) + (highLeft > 0) + (highRight > 0);
+    record.intensity = 0;
+    record.state = glm::vec3{0.f};
+    if (record.count == 0 || (end == VehicleEnd::front ? record.owner->HeadlightsAoff : record.owner->HeadlightsBoff))
+        return;
+    auto const scale{static_cast<float>(record.owner->HeadlightsMultiplier())};
+    auto const mean{(left + right + upper + highLeft + highRight) / record.count};
+    record.intensity = std::log(static_cast<float>(record.count) + 1.f) * scale * mean;
+    record.state = glm::vec3{std::max(left, highLeft), upper, std::max(right, highRight)} * scale;
+    record.color = record.owner->HeadlightsColor();
 }
 
 } // namespace
@@ -106,14 +96,6 @@ light_array::update() {
     for( auto &light : data ) {
         // update light parameters to match current data of the owner
         place_light( light );
-        // determine intensity of this light set
-        if( true == light.owner->LowVoltagePowered() ) {
-            lightPowered( light );
-        }
-        else {
-            // with battery off the lights are off
-            light.intensity = 0.0f;
-            light.count = 0;
-        }
+        updateLamps(light);
     }
 }

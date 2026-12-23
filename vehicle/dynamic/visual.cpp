@@ -340,39 +340,39 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             btCPass2.Turn( true );
             btnOn = true;
         }
-        if (physics->lowVoltage.Is24vAvailable() || physics->lowVoltage.Is110vAvailable())
+        if (LowVoltagePowered() || !physics->lowVoltage.Connections().empty())
         { // sygnaly konca pociagu
             if (m_endsignals1.Active()) {
-                if (TestFlag(physics->LitLights()[VehicleEnd::front], light::redmarker_left | light::redmarker_right ) ) {
+                if (LampLevel(VehicleEnd::front, light::redmarker_left) > 0.01f || LampLevel(VehicleEnd::front, light::redmarker_right) > 0.01f) {
                     m_endsignals1.Turn( true );
                     btnOn = true;
                 }
             }
             else {
-                if (TestFlag(physics->LitLights()[VehicleEnd::front], light::redmarker_left) && !HeadlightsAoff) 
+                if (LampLevel(VehicleEnd::front, light::redmarker_left) > 0.01f && !HeadlightsAoff)
                 {
                     m_endsignal13.Turn( true );
                     btnOn = true;
                 }
-				if (TestFlag(physics->LitLights()[VehicleEnd::front], light::redmarker_right) && !HeadlightsAoff)
+				if (LampLevel(VehicleEnd::front, light::redmarker_right) > 0.01f && !HeadlightsAoff)
 				{
                     m_endsignal12.Turn( true );
                     btnOn = true;
                 }
             }
             if (m_endsignals2.Active()) {
-                if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::redmarker_left | light::redmarker_right ) ) {
+                if (LampLevel(VehicleEnd::rear, light::redmarker_left) > 0.01f || LampLevel(VehicleEnd::rear, light::redmarker_right) > 0.01f) {
                     m_endsignals2.Turn( true );
                     btnOn = true;
                 }
             }
             else {
-				if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::redmarker_left) && !HeadlightsBoff)
+				if (LampLevel(VehicleEnd::rear, light::redmarker_left) > 0.01f && !HeadlightsBoff)
 				{
                     m_endsignal23.Turn( true );
                     btnOn = true;
                 }
-				if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::redmarker_right) && !HeadlightsBoff)
+				if (LampLevel(VehicleEnd::rear, light::redmarker_right) > 0.01f && !HeadlightsBoff)
 				{
                     m_endsignal22.Turn( true );
                     btnOn = true;
@@ -434,12 +434,12 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
 
     } // vehicle within 400m
 
-    if( physics->lowVoltage.Is24vAvailable() || physics->lowVoltage.Is110vAvailable() )
+    if (LowVoltagePowered() || !physics->lowVoltage.Connections().empty())
     { // sygnały czoła pociagu //Ra: wyświetlamy bez
         // ograniczeń odległości, by były widoczne z
         // daleka
 
-        if (TestFlag(physics->LitLights()[VehicleEnd::front], light::headlight_left) 
+        if (LampLevel(VehicleEnd::front, light::headlight_left) > 0.01f
             && !HeadlightsAoff && !HighBeamLights)
         {
             if( DimHeadlights ) {
@@ -450,7 +450,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::front], light::headlight_upper) 
+		if (LampLevel(VehicleEnd::front, light::headlight_upper) > 0.01f
             && !HeadlightsAoff)
         {
             if( DimHeadlights ) {
@@ -461,7 +461,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::front], light::headlight_right) 
+		if (LampLevel(VehicleEnd::front, light::headlight_right) > 0.01f
             && !HeadlightsAoff && !HighBeamLights)
         {
             if( DimHeadlights ) {
@@ -472,7 +472,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::headlight_left) 
+		if (LampLevel(VehicleEnd::rear, light::headlight_left) > 0.01f
             && !HeadlightsBoff && !HighBeamLights)
         {
             if( DimHeadlights ) {
@@ -483,7 +483,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::headlight_upper) 
+		if (LampLevel(VehicleEnd::rear, light::headlight_upper) > 0.01f
             && !HeadlightsBoff)
         {
             if( DimHeadlights ) {
@@ -494,7 +494,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::headlight_right) 
+		if (LampLevel(VehicleEnd::rear, light::headlight_right) > 0.01f
             && !HeadlightsBoff && !HighBeamLights)
         {
             if( DimHeadlights ) {
@@ -506,7 +506,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             btnOn = true;
         }
         // auxiliary lights
-		if (TestFlag(physics->LitLights()[VehicleEnd::front], light::auxiliary_left) && !HeadlightsAoff)
+		if (LampLevel(VehicleEnd::front, light::auxiliary_left) > 0.01f && !HeadlightsAoff)
         {
             if( DimHeadlights ) {
                 m_headsignal13.TurnxOnWithOnAsFallback();
@@ -516,7 +516,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::front], light::auxiliary_right) && !HeadlightsAoff)
+		if (LampLevel(VehicleEnd::front, light::auxiliary_right) > 0.01f && !HeadlightsAoff)
         {
             if( DimHeadlights ) {
                 m_headsignal12.TurnxOnWithOnAsFallback();
@@ -526,7 +526,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::auxiliary_left) && !HeadlightsBoff)
+		if (LampLevel(VehicleEnd::rear, light::auxiliary_left) > 0.01f && !HeadlightsBoff)
         {
             if( DimHeadlights ) {
                 m_headsignal23.TurnxOnWithOnAsFallback();
@@ -536,7 +536,7 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
             }
             btnOn = true;
         }
-		if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::auxiliary_right) && !HeadlightsBoff)
+		if (LampLevel(VehicleEnd::rear, light::auxiliary_right) > 0.01f && !HeadlightsBoff)
         {
             if( DimHeadlights ) {
                 m_headsignal22.TurnxOnWithOnAsFallback();
@@ -548,26 +548,26 @@ void TDynamicObject::ABuLittleUpdate(double ObjSqrDist)
         }
 
         // logika dlugich
-		if (TestFlag(physics->LitLights()[VehicleEnd::front], light::headlight_left) 
+		if (LampLevel(VehicleEnd::front, light::headlight_left) > 0.01f
             && !HeadlightsAoff && HighBeamLights)
 			m_highbeam13.TurnxOnWithOnAsFallback();
 		else
 			m_highbeam13.TurnOff();
 
-        if (TestFlag(physics->LitLights()[VehicleEnd::front], light::headlight_right) 
+        if (LampLevel(VehicleEnd::front, light::headlight_right) > 0.01f
             && !HeadlightsAoff && HighBeamLights)
 			m_highbeam12.TurnxOnWithOnAsFallback();
 		else
 			m_highbeam12.TurnOff();
 
         // i to samo od dupy strony
-		if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::headlight_left) 
+		if (LampLevel(VehicleEnd::rear, light::headlight_left) > 0.01f
             && !HeadlightsBoff && HighBeamLights)
 			m_highbeam23.TurnxOnWithOnAsFallback();
 		else
 			m_highbeam23.TurnOff();
 
-        if (TestFlag(physics->LitLights()[VehicleEnd::rear], light::headlight_right) 
+        if (LampLevel(VehicleEnd::rear, light::headlight_right) > 0.01f
             && !HeadlightsBoff && HighBeamLights)
 			m_highbeam22.TurnxOnWithOnAsFallback();
 		else

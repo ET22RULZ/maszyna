@@ -1096,7 +1096,7 @@ void TTrain::updateCircuitLamps(double const Deltatime)
 		else
 			fBlinkTimer += Deltatime;
 
-		btLampkaCzuwaka.Turn(fBlinkTimer > 0);
+		btLampkaCzuwaka.Turn(fBlinkTimer > 0 && occupied->lowVoltage.Level(physics::LowVoltageSupply::Device::vigilanceLamp, 1) > 0.01);
 	}
 	else
 	{
@@ -1104,7 +1104,8 @@ void TTrain::updateCircuitLamps(double const Deltatime)
 		btLampkaCzuwaka.Turn(false);
 	}
 
-	btLampkaSHP.Turn(occupied->SecuritySystem.is_cabsignal_blinking());
+	btLampkaSHP.Turn(occupied->lowVoltage.Level(physics::LowVoltageSupply::Device::shpLamp,
+	                                          occupied->SecuritySystem.is_cabsignal_blinking() ? 1.0 : 0.0) > 0.01);
 	btLampkaCzuwakaSHP.Turn(btLampkaSHP.GetValue() || btLampkaCzuwaka.GetValue());
 
 	updateLineBreakerLamps(*this, m_linebreakerstate);
@@ -1580,7 +1581,9 @@ void TTrain::updateHeatingAndInstrumentLights()
 	// lights
 	auto const lightpower{instrumentLightPower(*this)};
 	InstrumentLightActive = instrumentLightActive(*this);
-	btInstrumentLight.Turn(InstrumentLightActive && lightpower);
+	occupied->lowVoltage.SwitchInstruments(InstrumentLightActive && lightpower);
+	btInstrumentLight.Turn(occupied->lowVoltage.Level(physics::LowVoltageSupply::Device::instruments,
+	                                                InstrumentLightActive && lightpower ? 1.0 : 0.0) > 0.01);
 	btDashboardLight.Turn(DashboardLightActive && lightpower);
 	btTimetableLight.Turn(TimetableLightActive && lightpower);
 }
@@ -1764,7 +1767,11 @@ void TTrain::updateCabLightLevels()
 			{
 				cabbrightness = cab.bLightDim == true ? 0.4f : 1.f;
 			}
-			auto const cablightlevel = cabbrightness * (occupied->lowVoltage.Is110vAvailable() ? 1.f : 0.5f);
+			auto &supply{occupied->lowVoltage};
+			supply.SwitchCabLight(cabidx, cab.bLight);
+			auto const output{supply.Level(physics::LowVoltageSupply::Device::cab, -1, cabidx)};
+			auto const cablightlevel{output >= 0 ? static_cast<float>(output) * (cab.bLightDim ? 0.4f : 1.f)
+			                                     : cabbrightness * (supply.Is110vAvailable() ? 1.f : 0.5f)};
 
 			if (cab.LightLevel != cablightlevel)
 			{

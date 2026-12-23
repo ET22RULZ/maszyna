@@ -9,8 +9,99 @@ http://mozilla.org/MPL/2.0/.
 
 #include "physics/components/lowvoltage.h"
 
+#include <algorithm>
+#include <bit>
+
 namespace physics
 {
+namespace
+{
+bool matchesLoad(LowVoltageSupply::Device const device, LowVoltageCircuit::LoadType const type, int const channel)
+{
+	using enum LowVoltageSupply::Device;
+	using Type = LowVoltageCircuit::LoadType;
+	if (type == Type::none)
+		return false;
+	if (device != frontLight && device != rearLight && device != cab && channel != 0)
+		return false;
+	switch (device)
+	{
+	case frontLight:
+	case rearLight:
+	{
+		constexpr int lamps{light::headlight_left | light::headlight_upper | light::headlight_right | light::redmarker_left
+		                    | light::redmarker_right | light::auxiliary_left | light::auxiliary_right
+		                    | light::highbeamlight_left | light::highbeamlight_right};
+		return channel > 0 && (channel & lamps) != 0 && std::has_single_bit(static_cast<unsigned>(channel))
+		    && (type == Type::bulb || type == Type::regulated);
+	}
+	case cab:
+	case instruments:
+	case compartment:
+	case vigilanceLamp:
+	case shpLamp:
+		return channel >= 0 && channel < 3 && (type == Type::bulb || type == Type::regulated);
+	case wipers:
+	case hasler:
+		return type == Type::motor;
+	case windowHeat:
+		return type == Type::resistor;
+	case etcs:
+		return type == Type::regulated;
+	case doors:
+	case radioIdle:
+	case radioReceive:
+	case radioTransmit:
+	case security:
+	case securityAlarm:
+		return type == Type::regulated || type == Type::current || type == Type::resistor;
+	}
+	return false;
+}
+} // namespace
+
+bool LowVoltageSupply::Wire(Device const device, LowVoltageCircuit::BranchId const branch, int const channel)
+{
+	auto const duplicate = [device, branch, channel](Connection const &existing) {
+		return existing.branch == branch || (existing.device == device && existing.channel == channel);
+	};
+	if (!matchesLoad(device, circuit.TypeOfLoad(branch), channel) || std::ranges::any_of(wiring, duplicate)
+	    || !circuit.SetEnabled(branch, false))
+		return false;
+	wiring.emplace_back(device, branch, channel);
+	return true;
+}
+
+double LowVoltageSupply::Level(Device const device, double const fallback, int const channel) const
+{
+	for (auto const &connection : wiring)
+		if (connection.device == device && connection.channel == channel)
+			return circuit.Output(connection.branch);
+	return fallback;
+}
+
+void LowVoltageSupply::command(Device const device, bool const enabled, int const channel)
+{
+	for (auto const &connection : wiring)
+		if (connection.device == device && connection.channel == channel)
+			(void)circuit.SetEnabled(connection.branch, enabled);
+}
+
+void LowVoltageSupply::SwitchCabLight(int const cab, bool const enabled)
+{
+	command(Device::cab, enabled, cab);
+}
+
+void LowVoltageSupply::SwitchInstruments(bool const enabled)
+{
+	command(Device::instruments, enabled);
+}
+
+void LowVoltageSupply::SwitchWindowHeat(bool const enabled)
+{
+	command(Device::windowHeat, enabled);
+}
+
 bool LowVoltageSupply::UpdateCircuit(double const seconds, std::span<LowVoltageCircuit::SwitchEvent const> const events)
 {
 	circuitSettled = circuit.Update(batteryOn, seconds, events);

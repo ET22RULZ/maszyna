@@ -329,23 +329,33 @@ bool LowVoltageCircuit::selectLinkRegions(bool const batteryOn)
 	return false;
 }
 
+bool LowVoltageCircuit::selectMotorRegions(bool const batteryOn)
+{
+	// A disconnected or coasting motor cannot power an otherwise dead bus.
+	if (!pump && drives.empty())
+		return false;
+	bool changed{};
+	for (auto &motor : branches)
+	{
+		if (motor.kind != Kind::motor || !motor.Conducts(batteryOn))
+			continue;
+		auto const amps{branchCurrent(Reading(motor.from).voltage, motor.emf, motor.resistance)};
+		auto const region{amps > 0 ? Region::linear : Region::blocked};
+		if (region != motor.region && std::abs(amps) > currentTolerance * 0.01)
+		{
+			motor.region = region;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 // Remove reverse-biased converters before limiting the remaining sources. Otherwise an
 // unloaded pair can be mistaken for an overload solely due to circulating current.
 bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 {
-	// A coasting armature draws no current below its back EMF. Start with it
-	// disconnected so its own EMF cannot energize an otherwise dead bus.
-	if (pump)
-	{
-		auto &motor{branches[pump->state.motor]};
-		auto const amps{branchCurrent(Reading(motor.from).voltage, motor.emf, motor.resistance)};
-		auto const region{amps > 0 ? Region::linear : Region::blocked};
-		if (motor.Conducts(batteryOn) && region != motor.region && std::abs(amps) > currentTolerance * 0.01)
-		{
-			motor.region = region;
-			return true;
-		}
-	}
+	if (selectMotorRegions(batteryOn))
+		return true;
 	bool changed{};
 	for (auto &branch : branches)
 	{

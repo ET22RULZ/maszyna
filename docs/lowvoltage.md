@@ -109,7 +109,7 @@ Individual devices can later implement their own dropout and restart logic.
 ## Solving and accounting
 
 1. The vehicle passes elapsed simulation time to `UpdateCircuit`. A circuit
-   with batteries, coils or a motor-generator divides long steps into intervals of at most 10 ms.
+   with batteries, coils, bulbs or rotating machines divides long steps into intervals of at most 10 ms.
    Optional `SwitchEvent` entries specify an offset in seconds, a branch
    index and its new enabled state. Supply them in time order. Changes at
    the same offset take effect together. A change at the end of the step
@@ -497,6 +497,81 @@ remain latched while the valve moves. The common and individual
 valves must both be open for that pantograph to be active.
 Unregistered valves retain their existing switching logic. Vehicles
 without a registered motor keep the original pump and leakage model.
+
+## Lighting and other low-voltage loads
+
+Create a branch on the bus that actually supplies the device, then
+connect it to a vehicle signal with `LowVoltageSupply::Wire`. The branch
+starts off when wired. Each signal and branch can be assigned only once.
+Unwired appliances retain their original control logic. Avoid counting a
+device twice by including it in a fixed background load as well.
+
+This example assumes a control bus already connected to the battery.
+The ratings below are synthetic.
+
+```cpp
+using Device = physics::LowVoltageSupply::Device;
+using Bus = physics::LowVoltageBus;
+auto &net = supply.Circuit();
+auto const bulb = net.AddBulb(Bus::control, {100, 100, 0.1, 0.04});
+auto const led = net.AddPowerLoad(Bus::control, 40, 75);
+auto const heater = net.AddLoad(Bus::control, 25);
+auto const wiper = net.AddMotor(Bus::control, {100, 5, 0.5, 0.004, 0.5});
+if (!bulb || !led || !heater || !wiper)
+    return false;
+if (!supply.Wire(Device::frontLight, *bulb, light::headlight_left)
+    || !supply.Wire(Device::frontLight, *led, light::headlight_right)
+    || !supply.Wire(Device::windowHeat, *heater)
+    || !supply.Wire(Device::wipers, *wiper))
+    return false;
+supply.SwitchWindowHeat(true);
+```
+
+### Filaments, LEDs and motors
+
+`AddBulb` takes rated volts, rated watts, cold/hot resistance ratio,
+thermal time in seconds and an optional brightness exponent (default 3.4).
+At rated temperature the resistance is Un²/Pn. Normalized temperature
+rise x approaches sqrt(U/Un) with first-order thermal lag. Resistance
+interpolates between the cold and rated values using x. The optical
+output is x raised to twice the exponent. Steady brightness is thus
+(U/Un)^3.4. This approximation gives a cold current surge, gradual
+warm-up and residual glow after disconnect. It omits filament failure
+and colour shifts. An instantaneous fuse must tolerate the cold surge.
+
+For an LED use `AddPowerLoad` with the driver's rated input watts and
+lower regulation voltage. Relative output is delivered power divided by
+rated power. Below the knee it falls with the square of voltage, with
+zero light and current at zero voltage. A heater uses `AddLoad` in ohms.
+
+`AddMotor` takes rated volts, armature resistance, motor constant in SI
+units, shaft inertia in kg m² and a constant opposing torque in Nm.
+The solver uses the same non-regenerating armature law as the compressor.
+The shaft coasts with the supply disconnected and cannot rotate backwards.
+`Output(id)` returns speed relative to rated loaded speed for motors and
+relative brightness for lamps. `Current(id)` always reports bus current
+in A. The solver advances temperature and speed only on accepted intervals.
+
+### Vehicle signals
+
+| Device | Electrical model and command |
+| --- | --- |
+| `frontLight`, `rearLight` | Bulb or regulated lamp for one `light::` flag. Reflective end boards are excluded. |
+| `compartment`, `cab`, `instruments` | Bulb or regulated lamp. Cab channels 0, 1 and 2 correspond to the machinery space and cabs A and B. Local switches follow the cab controls. |
+| `shpLamp`, `vigilanceLamp` | Bulb or regulated indicator driven by its warning request. The cab retains its flash timing. |
+| `windowHeat` | Resistive load controlled by `SwitchWindowHeat` in C++. |
+| `hasler` | Motor supplied with an active cab. Speed affects recorder ticking. Wheel speed still drives the speed indication. |
+| `wipers` | One equivalent DC drive for electric arms, including the park return and interval pauses. Pneumatic arms do not load this branch. |
+| `radioIdle`, `radioReceive`, `radioTransmit` | Base consumption with the radio and its fuse on, plus separate incremental receive or transmit loads. The cab uses audible radio messages and call or radio-stop buttons. Tests can use `SetRadioMode`. |
+| `security`, `securityAlarm` | Combined SHP and vigilance standby load for the active cab, plus alarm or brake actuation. |
+| `etcs` | Regulated power on an ETCS-equipped vehicle. |
+| `doors` | One aggregate load while a powered door or retractable step moves. |
+
+Radio, safety and door loads measure demand without overriding the
+existing control and protection systems. Cab and compartment levels and
+the projected left, upper and right beams use continuous brightness.
+Two-state model parts use an illumination threshold. The dimmer continues
+to scale the displayed light, without a separate ballast circuit.
 
 ## Integration boundary
 

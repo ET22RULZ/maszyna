@@ -399,3 +399,22 @@ TEST_CASE("wipers: a wiper the model doesn't have stands parked") {
 	wipers.Fit(2); // never fewer
 	CHECK(wipers.Count() == 4);
 }
+
+TEST_CASE("LV equipment: a wired wiper waits through the interval and a stalled motor cannot move the blade")
+{
+	auto wipers{wipersOf(physics::WiperDrive::electric)};
+	physics::WiperSupply supply{1, true, 0, 0};
+	REQUIRE(wipers.StepSelector(1));
+	CHECK_FALSE(wipers.MotorRequested(supply));
+	run(wipers, supply, 6);
+	CHECK_FALSE(wipers.MotorRequested(supply));
+	run(wipers, supply, 2);
+	CHECK(wipers.MotorRequested(supply));
+	CHECK(wipers.Position(0) == 0);
+	supply.motorSpeed = 0.5;
+	wipers.Update(supply, 0.14);
+	CHECK(wipers.Position(0) == doctest::Approx(0.1));
+	wipers.ToggleCutOff(0);
+	wipers.ToggleCutOff(2);
+	CHECK_FALSE(wipers.MotorRequested(supply));
+}

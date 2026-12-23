@@ -326,14 +326,15 @@ void TTrain::update_sounds(double const Deltatime)
 
 	if (dsbHasler)
 	{
-		if (fTachoCount >= 3.f)
+		auto const speed{occupied->lowVoltage.Level(physics::LowVoltageSupply::Device::hasler, 1)};
+		if (fTachoCount >= 3.f && speed > 0.01)
 		{
 			auto const soundfrequency{(true == dsbHasler->is_combined() ? fTachoVelocity * 0.01 : dsbHasler->m_frequencyoffset + dsbHasler->m_frequencyfactor)};
-			dsbHasler->pitch(static_cast<float>(soundfrequency));
+			dsbHasler->pitch(static_cast<float>(soundfrequency * speed));
 			dsbHasler->gain(dsbHasler->m_amplitudeoffset + dsbHasler->m_amplitudefactor);
 			dsbHasler->play(sound_flags::exclusive | sound_flags::looping);
 		}
-		else if (fTachoCount < 1.f)
+		else if (fTachoCount < 1.f || speed <= 0.01)
 		{
 			dsbHasler->stop();
 		}
@@ -557,6 +558,11 @@ void TTrain::update_sounds_radio()
 			m_radiostop->stop();
 		}
 	}
+	using Mode = physics::LowVoltageSupply::RadioMode;
+	auto const sending{ggRadioStop.GetValue() > 0.5f ||
+	                   (RadioChannel() != 10 && (ggRadioCall1.GetValue() > 0.5f || ggRadioCall3.GetValue() > 0.5f))};
+	auto const listening{radio_message_played ? Mode::receive : Mode::idle};
+	occupied->lowVoltage.SetRadioMode(radioenabled && sending ? Mode::transmit : listening);
 	if (radio_message_played)
 	{
 		btLampkaRadioMessage.gain(m_radiovolume);

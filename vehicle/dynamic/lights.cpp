@@ -258,6 +258,13 @@ int TDynamicObject::LightsSwitchedOn( VehicleEnd const End ) const {
     return physics->LitLights()[ End ];
 }
 
+float TDynamicObject::LampLevel(VehicleEnd const end, int const lamp) const {
+    using Device = physics::LowVoltageSupply::Device;
+    auto const command{LowVoltagePowered() && (LightsSwitchedOn(end) & lamp) != 0};
+    auto const device{end == VehicleEnd::front ? Device::frontLight : Device::rearLight};
+    return static_cast<float>(physics->lowVoltage.Level(device, command ? 1.0 : 0.0, lamp));
+}
+
 double TDynamicObject::HeadlightsMultiplier() const {
     if( DimHeadlights && !HighBeamLights ) { return physics->dimMultiplier; } // tylko przyciemnione
     if( !DimHeadlights && !HighBeamLights ) { return physics->normMultiplier; } // normalne

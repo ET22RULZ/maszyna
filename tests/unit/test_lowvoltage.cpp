@@ -301,3 +301,31 @@ TEST_CASE("low voltage: a series battery source reproduces the Pb and NiFe termi
 	ni.efficiencyFull = 0.55;
 	check(nickel);
 }
+
+TEST_CASE("LV equipment: cab lights have separate switches, a regulated instrument lamp and a local fuse")
+{
+	using Device = Supply::Device;
+	Supply supply;
+	auto &net{supply.Circuit()};
+	REQUIRE(net.AddSource(Bus::control, 100, 0.1));
+	auto const cab{net.AddBulb(Bus::control, {100, 60, 0.1, 0.05}).value()};
+	auto const panel{net.AddPowerLoad(Bus::control, 20, 70).value()};
+	auto const fused{net.AddBulb(Bus::control, {100, 60, 0.1, 0.05}, 2).value()};
+	CHECK_FALSE(supply.Wire(Device::cab, cab, 3));
+	CHECK_FALSE(supply.Wire(Device::windowHeat, cab));
+	REQUIRE(supply.Wire(Device::cab, cab, 1));
+	REQUIRE(supply.Wire(Device::cab, fused, 2));
+	REQUIRE(supply.Wire(Device::instruments, panel));
+	supply.SwitchCabLight(1, true);
+	supply.SwitchInstruments(true);
+	REQUIRE(supply.UpdateCircuit(1));
+	CHECK(supply.Level(Device::cab, 0, 1) > 0.99);
+	CHECK(supply.Level(Device::cab, 1, 2) == 0);
+	CHECK(supply.Level(Device::instruments, 0) == Approx(1));
+	supply.SwitchCabLight(2, true);
+	supply.SwitchInstruments(false);
+	REQUIRE(supply.UpdateCircuit(0.1));
+	CHECK(net.FuseBlown(fused));
+	CHECK(supply.Level(Device::cab, 0, 1) > 0.99);
+	CHECK(supply.Level(Device::instruments, 1) == 0);
+}

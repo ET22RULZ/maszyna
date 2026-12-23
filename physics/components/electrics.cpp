@@ -64,7 +64,8 @@ physics::PantographAirSupply physics::Vehicle::PantographAirSupplyNow() const
 // what the wipers need to know in the step
 physics::WiperSupply physics::Vehicle::WiperSupplyNow() const
 {
-	return {CabActive, lowVoltage.IsBatteryOn(), air.MainReservoirPressure()};
+	auto const speed{lowVoltage.Level(LowVoltageSupply::Device::wipers, -1)};
+	return {CabActive, speed >= 0 || lowVoltage.IsBatteryOn(), air.MainReservoirPressure(), speed};
 }
 
 // the pantographs' pressure switch: low, it opens the line breaker (or locks the converter of a unit) once;
@@ -100,6 +101,74 @@ void physics::Vehicle::PantPressureSwitchTrip()
 		ConverterSwitch(false, range_t::unit);
 	}
 }
+
+namespace
+{
+void switchEquipment(physics::Vehicle &vehicle)
+{
+	using enum physics::LowVoltageSupply::Device;
+	using Mode = physics::LowVoltageSupply::RadioMode;
+	auto &supply{vehicle.lowVoltage};
+	auto const &safety{vehicle.SecuritySystem};
+	auto const radioOn{vehicle.Radio() && vehicle.RadioFuse()};
+	for (auto const &link : supply.Connections())
+	{
+		bool on{};
+		switch (link.device)
+		{
+		case frontLight:
+		case rearLight:
+		{
+			auto const end{link.device == frontLight ? VehicleEnd::front : VehicleEnd::rear};
+			auto const isolated{CabEnd(vehicle.CabActive) == end && vehicle.currentDimPosition().isOff};
+			on = !isolated && (vehicle.LitLights()[end] & link.channel) != 0;
+			break;
+		}
+		case compartment:
+			on = vehicle.CompartmentLights.is_active;
+			break;
+		case vigilanceLamp:
+			on = safety.is_vigilance_blinking();
+			break;
+		case shpLamp:
+			on = safety.is_cabsignal_blinking();
+			break;
+		case hasler:
+		case security:
+			on = vehicle.CabActive != 0;
+			break;
+		case wipers:
+			on = vehicle.wipers.MotorRequested(vehicle.WiperSupplyNow());
+			break;
+		case radioIdle:
+			on = radioOn;
+			break;
+		case radioReceive:
+			on = radioOn && supply.RadioActivity() == Mode::receive;
+			break;
+		case radioTransmit:
+			on = radioOn && supply.RadioActivity() == Mode::transmit;
+			break;
+		case securityAlarm:
+			on = safety.is_beeping() || safety.is_cabsignal_beeping() || safety.is_braking();
+			break;
+		case etcs:
+			on = vehicle.atp.EtcsEquipped();
+			break;
+		case doors:
+			on = vehicle.doors_powered() && std::ranges::any_of(vehicle.Doors.instances, [](auto const &door) {
+				return door.is_opening || door.is_closing || door.step_folding || door.step_unfolding;
+			});
+			break;
+		case cab:
+		case instruments:
+		case windowHeat:
+			continue; // local switches
+		}
+		(void)supply.Circuit().SetEnabled(link.branch, on);
+	}
+}
+} // namespace
 
 void physics::Vehicle::UpdateBatteryVoltage(double dt)
 { // przeliczenie obciążenia baterii
@@ -139,8 +208,12 @@ void physics::Vehicle::UpdateBatteryVoltage(double dt)
 			if (!circuit.SetCompressorSupply(requested, std::max(0.0, pressure), supply.maxPressure, !main))
 				return;
 		}
+		switchEquipment(*this);
 		if (!lowVoltage.UpdateCircuit(dt))
 			return;
+		auto const brightness{lowVoltage.Level(LowVoltageSupply::Device::compartment, -1)};
+		if (brightness >= 0)
+			CompartmentLights.intensity = static_cast<float>(brightness) * CompartmentLights.dimming;
 		if (driveVoltage > 0 && dt > 0)
 			TotalCurrent += circuit.LastBalance().rotary.inputJ / (dt * driveVoltage);
 		if (circuit.HasValveCoils())

@@ -391,3 +391,149 @@ TEST_CASE("auxiliaries: wired 4E pantograph valves need real coil pickup and ret
 	CHECK_FALSE(front.valve.is_active);
 	CHECK(net.Current(common) == 0);
 }
+
+TEST_CASE("auxiliaries: LV lamps follow actual switches by end, preserve afterglow and reject signal boards")
+{
+	using Device = physics::LowVoltageSupply::Device;
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &supply{engine->lowVoltage};
+	auto &net{supply.Circuit()};
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const left{net.AddBulb(Bus::control, {100, 100, 0.1, 0.05}).value()};
+	auto const rear{net.AddPowerLoad(Bus::control, 20, 70).value()};
+	auto const interior{net.AddBulb(Bus::control, {100, 50, 0.1, 0.05}).value()};
+	CHECK_FALSE(supply.Wire(Device::frontLight, source, light::headlight_upper));
+	CHECK_FALSE(supply.Wire(Device::frontLight, left, light::rearendsignals));
+	CHECK_FALSE(supply.Wire(Device::frontLight, left, light::headlight_left | light::headlight_right));
+	REQUIRE(supply.Wire(Device::frontLight, left, light::headlight_left));
+	CHECK_FALSE(supply.Wire(Device::rearLight, left, light::redmarker_left));
+	CHECK_FALSE(supply.Wire(Device::frontLight, rear, light::headlight_left));
+	REQUIRE(supply.Wire(Device::rearLight, rear, light::redmarker_left));
+	REQUIRE(supply.Wire(Device::compartment, interior));
+	engine->SetLitLights(VehicleEnd::front, light::headlight_left | light::redmarker_left);
+	engine->SetLitLights(VehicleEnd::rear, light::rearendsignals);
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Current(left) > 0);
+	CHECK(net.Current(rear) == 0);
+	CHECK(supply.Level(Device::frontLight, 0, light::headlight_left) > 0.98);
+	CHECK(supply.Level(Device::frontLight, 0.4, light::headlight_right) == 0.4);
+	engine->CompartmentLights.is_enabled = true;
+	engine->CompartmentLights.is_disabled = false;
+	engine->LightsCheck(0.01);
+	engine->SetLitLights(VehicleEnd::rear, light::redmarker_left);
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Current(rear) > 0);
+	CHECK(engine->CompartmentLights.intensity == doctest::Approx(net.Output(interior)));
+	CHECK(engine->CompartmentLights.intensity > 0.95);
+	REQUIRE(net.SetEnabled(source, false));
+	engine->UpdateBatteryVoltage(0.01);
+	CHECK(net.Current(left) == 0);
+	CHECK(net.Output(left) > 0);
+	CHECK(net.Output(rear) == 0);
+	engine->UpdateBatteryVoltage(1);
+	CHECK(engine->CompartmentLights.intensity < 1e-6);
+}
+
+TEST_CASE("auxiliaries: LV radio modes, heater, ETCS, vigilance and door drive share the control supply")
+{
+	using Supply = physics::LowVoltageSupply;
+	using Device = Supply::Device;
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &supply{engine->lowVoltage};
+	auto &net{supply.Circuit()};
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const connect = [&net, &supply](Device role, double amps) {
+		auto const id{net.AddCurrentLoad(Bus::control, amps, 50).value()};
+		REQUIRE(supply.Wire(role, id));
+		return id;
+	};
+	auto const radio{connect(Device::radioIdle, 0.1)};
+	auto const rx{connect(Device::radioReceive, 0.2)};
+	auto const tx{connect(Device::radioTransmit, 0.9)};
+	auto const door{connect(Device::doors, 3)};
+	auto const security{connect(Device::security, 1)};
+	auto const etcs{net.AddPowerLoad(Bus::control, 100, 70).value()};
+	auto const heater{net.AddLoad(Bus::control, 25).value()};
+	REQUIRE(supply.Wire(Device::etcs, etcs));
+	REQUIRE(supply.Wire(Device::windowHeat, heater));
+	engine->CabActive = 1;
+	engine->SetRadio(true);
+	engine->SetRadioFuse(true);
+	engine->atp.config.etcsLevel1 = true;
+	engine->Doors.voltage = 24;
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(radio) == doctest::Approx(0.1));
+	CHECK(net.Current(heater) == 0);
+	CHECK(net.Current(door) == 0);
+	CHECK(net.Current(security) == doctest::Approx(1));
+	CHECK(net.Current(etcs) * supply.Voltage24v() == doctest::Approx(100));
+	supply.SwitchWindowHeat(true);
+	supply.SetRadioMode(Supply::RadioMode::receive);
+	engine->Doors.instances[0].is_opening = true;
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(door) == doctest::Approx(3));
+	CHECK(net.Current(rx) == doctest::Approx(0.2));
+	CHECK(net.Current(tx) == 0);
+	CHECK(net.Current(heater) == doctest::Approx(supply.Voltage24v() / 25));
+	supply.SetRadioMode(Supply::RadioMode::transmit);
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(rx) == 0);
+	CHECK(net.Current(tx) == doctest::Approx(0.9));
+	CHECK(net.Current(source) == doctest::Approx(5 + net.Current(heater) + net.Current(etcs)));
+	engine->SetRadioFuse(false);
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(radio) == 0);
+	CHECK(net.Current(tx) == 0);
+	REQUIRE(net.SetEnabled(source, false));
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Reading(Bus::control).loadCurrent == 0);
+	CHECK_FALSE(supply.IsAvailable());
+}
+
+TEST_CASE("auxiliaries: LV electric wipers and recorder use their own motors, pneumatic wipers draw nothing")
+{
+	using Supply = physics::LowVoltageSupply;
+	using Device = Supply::Device;
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &supply{engine->lowVoltage};
+	auto &net{supply.Circuit()};
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const motor{net.AddMotor(Bus::control, {100, 5, 0.5, 0.004, 0.5}).value()};
+	auto const recorder{net.AddMotor(Bus::control, {100, 10, 0.5, 0.002, 0.25}).value()};
+	REQUIRE(supply.Wire(Device::wipers, motor));
+	REQUIRE(supply.Wire(Device::hasler, recorder));
+	engine->CabActive = 1;
+	auto &wipers{engine->wipers};
+	wipers.Fit(1);
+	wipers.config.positions = 2;
+	wipers.config.defaultPosition = 0;
+	wipers.config.drive = physics::WiperDrive::electric;
+	wipers.config.schemes[0] = {0, 1, 0, 0};
+	wipers.config.schemes[1] = {1, 1, 0, 0};
+	wipers.SetToDefault();
+	REQUIRE(wipers.StepSelector(1));
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Current(motor) > 0);
+	CHECK(net.Current(recorder) > 0);
+	wipers.Update(engine->WiperSupplyNow(), 0.1);
+	auto const initial{wipers.Position(0)};
+	CHECK(initial > 0.09);
+	REQUIRE(net.SetSource(source, 50, 0.1));
+	engine->UpdateBatteryVoltage(1);
+	wipers.Update(engine->WiperSupplyNow(), 0.1);
+	CHECK(wipers.Position(0) - initial < initial * 0.55);
+	REQUIRE(wipers.StepSelector(-1));
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(motor) > 0);
+	wipers.Update(engine->WiperSupplyNow(), 1);
+	CHECK(wipers.Position(0) == 0);
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(motor) == 0);
+	wipers.config.drive = physics::WiperDrive::pneumatic;
+	REQUIRE(wipers.StepSelector(1));
+	engine->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(motor) == 0);
+}

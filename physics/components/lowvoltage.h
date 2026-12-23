@@ -41,6 +41,29 @@ class LowVoltageSupply
 	[[nodiscard]] bool CircuitSettled() const { return circuitSettled; }
 	bool UpdateCircuit(double seconds = 0, std::span<LowVoltageCircuit::SwitchEvent const> events = {});
 
+	// One branch per independently switched load. Exterior channels are individual light:: flags.
+	enum class Device
+	{
+		frontLight, rearLight, compartment, cab, instruments, vigilanceLamp, shpLamp,
+		windowHeat, hasler, wipers, radioIdle, radioReceive, radioTransmit,
+		security, securityAlarm, etcs, doors
+	};
+	struct Connection
+	{
+		Device device;
+		LowVoltageCircuit::BranchId branch;
+		int channel{};
+	};
+	[[nodiscard]] bool Wire(Device device, LowVoltageCircuit::BranchId branch, int channel = 0);
+	[[nodiscard]] std::span<Connection const> Connections() const { return wiring; }
+	[[nodiscard]] double Level(Device device, double fallback, int channel = 0) const;
+	void SwitchCabLight(int cab, bool enabled);
+	void SwitchInstruments(bool enabled);
+	void SwitchWindowHeat(bool enabled);
+	enum class RadioMode { idle, receive, transmit };
+	void SetRadioMode(RadioMode mode) { radioMode = mode; }
+	[[nodiscard]] RadioMode RadioActivity() const { return radioMode; }
+
 	// the battery of the definition (LMaxVoltage), charged
 	void SetBattery(double const Value)
 	{
@@ -127,6 +150,9 @@ class LowVoltageSupply
 	}
 
   private:
+	std::vector<Connection> wiring;
+	RadioMode radioMode{RadioMode::idle};
+	void command(Device device, bool enabled, int channel = 0);
 	LowVoltageCircuit circuit;
 	bool circuitSettled{true};
 	bool batteryOn{false};
