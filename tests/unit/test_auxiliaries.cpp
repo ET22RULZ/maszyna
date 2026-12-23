@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "doctest.h"
 #include "scenario.h"
+#include "vehicle.h"
 
 // characterisation of the auxiliary circuits of vehicles: the battery drained and charged, and the air of the
 // pantographs kept in their own tank, whose pressure switch opens the line breaker, each in a scenario on real
@@ -172,4 +173,69 @@ TEST_CASE("auxiliaries: the EU07 vehicle passes simulation time to the battery e
 	engine.run(1);
 	CHECK_FALSE(supply.IsAvailable());
 	CHECK(std::get<physics::AuxiliaryBattery>(net.BatteryAt(*pack)).TakeSnapshot().deliveredKwh * 3.6e6 == doctest::Approx(990));
+}
+
+TEST_CASE("auxiliaries: the coil table observes actual positions without driving the line contactors")
+{
+	test::vehicle eu07{test::definition::fiz("4e_v1/4e")};
+	auto &net{eu07->lowVoltage.Circuit()};
+	REQUIRE(net.AddSource(physics::LowVoltageBus::control, 65, 0.1));
+	physics::Contactor::Config const config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03};
+	auto const coil{net.AddContactor(physics::LowVoltageBus::control, config).value()};
+	REQUIRE(net.SetProgram({{{{}, {}}, {{2, 0}, {}}, {{2, 1}, {coil}}}, {}}));
+	eu07->SetMainCtrlPos(4);
+	eu07->MainCtrlActualPos = 2;
+	eu07->ScndCtrlActualPos = 0;
+	auto const before{eu07->lineContactors.IsClosed()};
+	eu07->UpdateBatteryVoltage(0.1);
+	CHECK_FALSE(net.Commanded(coil));
+	eu07->ScndCtrlActualPos = 1;
+	eu07->UpdateBatteryVoltage(0.2);
+	REQUIRE(eu07->lowVoltage.CircuitSettled());
+	CHECK(net.Commanded(coil));
+	CHECK_FALSE(net.ContactorAt(coil).Closed());
+	CHECK(eu07->MainCtrlActualPos == 2);
+	CHECK(eu07->MainCtrlPos() == 4);
+	CHECK(eu07->ScndCtrlActualPos == 1);
+	CHECK(eu07->lineContactors.IsClosed() == before);
+}
+
+TEST_CASE("auxiliaries: actual controller delays set phase times even with an unresponsive winding")
+{
+	test::vehicle eu07{test::definition::fiz("4e_v1/4e")};
+	auto &net{eu07->lowVoltage.Circuit()};
+	REQUIRE(net.AddSource(physics::LowVoltageBus::control, 65, 0.1));
+	physics::Contactor::Config const config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03};
+	auto const coil{net.AddContactor(physics::LowVoltageBus::control, config).value()};
+	physics::LowVoltageCircuit::Program table;
+	table.rows = {{{}, {}}, {{7, 0}, {}}, {{8, 0}, {coil}}, {{9, 0}, {}}};
+	table.transitions = {{{7, 0}, {8, 0}, {{{}, {}, {}, 0.4}, {{coil}, {coil}, {}, 1.0}}},
+	                     {{9, 0}, {8, 0}, {{{}, {}, {}, 0.4}}}};
+	REQUIRE(net.SetProgram(table));
+	eu07->CtrlDelay = 0.1;
+	eu07->CtrlDownDelay = 0.15;
+	eu07->MainCtrlActualPos = 7;
+	eu07->UpdateBatteryVoltage(0.01);
+	eu07->MainCtrlActualPos = 8;
+	eu07->UpdateBatteryVoltage(0.039);
+	CHECK_FALSE(net.Commanded(coil));
+	eu07->UpdateBatteryVoltage(0.002);
+	CHECK(net.Commanded(coil));
+	eu07->UpdateBatteryVoltage(0.15);
+	CHECK_FALSE(net.Synchronized());
+	eu07->MainCtrlActualPos = 9;
+	eu07->UpdateBatteryVoltage(0.1);
+	CHECK(net.ObservedPosition().main == 9);
+	CHECK(net.InTransition());
+	CHECK(eu07->MainCtrlActualPos == 9);
+	eu07->MainCtrlActualPos = 0;
+	eu07->UpdateBatteryVoltage(0.1);
+	eu07->MainCtrlActualPos = 9;
+	eu07->UpdateBatteryVoltage(0.1);
+	eu07->MainCtrlActualPos = 8;
+	eu07->UpdateBatteryVoltage(0.059);
+	CHECK_FALSE(net.Commanded(coil));
+	eu07->UpdateBatteryVoltage(0.002);
+	CHECK(net.Commanded(coil));
+	CHECK_FALSE(net.Synchronized());
 }

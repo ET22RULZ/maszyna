@@ -139,17 +139,32 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 {
 	for (auto const &pack : packs)
 		branches[pack.branch].region = Region::linear;
+	trialSeconds = prepareContacts(seconds);
 	// Each retry opens a branch or consumes time. Never advance the stores during a network trial.
 	for (;;)
 	{
 		if (!preparePacks() || !settle(batteryOn, iterationLimit))
 			return false;
 		bool opened{};
-		auto duration{seconds};
+		// All windings see the same pre-switch network. Resolve a shortened step
+		// because the mean winding current depends on the interval length.
+		auto duration{trialSeconds};
+		for (auto const &coil : windings)
+			duration = std::min(duration, evaluate(coil, trialSeconds).duration);
+		if (duration < trialSeconds)
+		{
+			trialSeconds = duration;
+			continue;
+		}
 		if (!checkPacks(duration, opened))
 			return false;
 		if (opened)
 			continue;
+		if (!windings.empty() && duration < trialSeconds)
+		{
+			trialSeconds = duration;
+			continue;
+		}
 		for (auto &branch : branches)
 		{
 			if (branch.fuseAmps > 0 && thevenin::AboveLimit(std::abs(branch.current), branch.fuseAmps))
@@ -164,16 +179,24 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			return true;
 		if (!commitPacks(duration))
 			return false;
+		for (auto &coil : windings)
+			if (!coil.model.RestoreSnapshot(evaluate(coil, duration).next))
+				return false;
+		if (InTransition())
+			switchingElapsed += duration;
 		account(duration);
-		if (duration == seconds)
-			return true;
+		if (duration <= 0 || seconds - duration == seconds)
+			return false;
 		seconds -= duration;
+		trialSeconds = prepareContacts(seconds);
+		if (seconds == 0)
+			return true;
 	}
 }
 
 bool LowVoltageCircuit::advance(bool const batteryOn, double const seconds, unsigned const iterationLimit)
 {
-	if (packs.empty() || seconds <= maxStep)
+	if ((packs.empty() && windings.empty()) || seconds <= maxStep)
 		return advanceInterval(batteryOn, seconds, iterationLimit);
 	// Divide a long frame evenly. Avoid a trailing epsilon-sized pulse after an exact multiple.
 	auto const count{std::ceil(seconds / maxStep)};
@@ -199,7 +222,8 @@ bool LowVoltageCircuit::run(bool const batteryOn, double const seconds, std::spa
 			return false;
 		if (event.time > elapsed && !advance(batteryOn, event.time - elapsed, iterationLimit))
 			return false;
-		branches[event.branch].enabled = event.enabled;
+		if (!SetEnabled(event.branch, event.enabled))
+			return false;
 		elapsed = event.time;
 	}
 	return advance(batteryOn, seconds - elapsed, iterationLimit);
@@ -215,6 +239,12 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 	if (!trial.run(batteryOn, seconds, events, iterationLimit))
 		return false;
 	// Topology never changes during a solve. Keep the addresses of the registered packs stable.
+	std::ranges::move(trial.windings, windings.begin());
+	applied = trial.applied;
+	switching = trial.switching;
+	interlock = std::move(trial.interlock);
+	phaseIndex = trial.phaseIndex;
+	switchingElapsed = trial.switchingElapsed;
 	std::ranges::move(trial.packs, packs.begin());
 	std::ranges::move(trial.branches, branches.begin());
 	readings = trial.readings;

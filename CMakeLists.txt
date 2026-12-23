@@ -1040,6 +1040,8 @@ set(CORE_SOURCES
 "physics/components/snapshot.cpp"
 "physics/components/setup.cpp"
 "physics/components/traction.cpp"
+"physics/components/contactor.cpp"
+"physics/components/contactorprogram.cpp"
 "physics/components/lowvoltage.cpp"
 "physics/components/lowvoltagecircuit.cpp"
 "physics/components/lowvoltagesolver.cpp"

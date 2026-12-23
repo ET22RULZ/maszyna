@@ -178,7 +178,7 @@ bool LowVoltageCircuit::SetSource(BranchId const id, double const emf, double co
 
 bool LowVoltageCircuit::SetEnabled(BranchId const id, bool const enabled)
 {
-	if (id >= branches.size())
+	if (id >= branches.size() || branches[id].programmed || (branches[id].kind == Kind::link && branches[id].winding))
 		return false;
 	branches[id].enabled = enabled;
 	return true;
@@ -190,6 +190,13 @@ bool LowVoltageCircuit::ReplaceFuse(BranchId const id)
 		return false;
 	branches[id].blown = false;
 	return true;
+}
+
+double LowVoltageCircuit::conductance(Branch const &branch, double const volts) const
+{
+	if (branch.kind == Kind::coil && volts > 0)
+		return windings[*branch.winding].model.MeanCurrent(volts, trialSeconds) / volts;
+	return branch.Conductance(volts);
 }
 
 void LowVoltageCircuit::updateVoltages(bool const batteryOn)
@@ -209,7 +216,7 @@ void LowVoltageCircuit::updateVoltages(bool const batteryOn)
 			nodes[std::min(from, to)].links[std::max(from, to)] += 1 / branch.resistance;
 		else
 		{
-			nodes[from].ground += branch.Conductance(readings[from].voltage);
+			nodes[from].ground += conductance(branch, readings[from].voltage);
 			nodes[from].injection += branch.emf / branch.resistance;
 		}
 	}
@@ -236,10 +243,11 @@ double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 				branch.current = std::clamp(branch.current, 0.0, branch.currentLimit);
 			from.sourceCurrent += branch.current;
 			break;
+		case Kind::coil:
 		case Kind::load:
 		case Kind::currentLoad:
 		case Kind::powerLoad:
-			branch.current = from.voltage * branch.Conductance(from.voltage);
+			branch.current = from.voltage * conductance(branch, from.voltage);
 			from.loadCurrent += branch.current;
 			break;
 		case Kind::link:

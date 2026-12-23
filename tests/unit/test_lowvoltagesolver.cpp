@@ -435,3 +435,28 @@ TEST_CASE("nn solver: failed supply steps retain the last readings and expose th
 	REQUIRE(supply.UpdateCircuit(0.01));
 	CHECK(supply.CircuitSettled());
 }
+
+TEST_CASE("nn solver: a pair of simultaneously switched coils discharges the lead pack once")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	physics::Contactor::Config const config{100, 100, 2, 0.7, 0.2, 0.05, 0.03, 100};
+	auto const a{net.AddContactor(Bus::control, config).value()};
+	auto const b{net.AddContactor(Bus::control, config).value()};
+	std::array<Circuit::SwitchEvent, 2> const switches{{{0.02, a, true}, {0.02, b, true}}};
+	REQUIRE(net.Update(true, 0.3, switches));
+	CHECK(net.ContactorAt(a).Closed());
+	CHECK(net.ContactorAt(b).Closed());
+	CHECK(net.Current(pack) == Approx(100.0 / 100.2));
+	auto const &balance{net.LastBalance()};
+	CHECK(balance.batteryJ == Approx(balance.loadJ + balance.wireJ));
+	auto const &battery{std::get<Lead>(net.BatteryAt(pack))};
+	CHECK(battery.TakeSnapshot().deliveredKwh == Approx(balance.batteryJ / 3.6e6).epsilon(1e-10));
+	auto const charged{battery.StateOfCharge()};
+	REQUIRE(net.Update(false, 0.1));
+	CHECK_FALSE(net.ContactorAt(a).Closed());
+	CHECK(net.Commanded(a));
+	CHECK(net.Current(a) == 0);
+	CHECK(battery.StateOfCharge() == charged);
+}

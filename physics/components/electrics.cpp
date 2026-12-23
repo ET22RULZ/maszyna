@@ -102,6 +102,21 @@ void physics::Vehicle::UpdateBatteryVoltage(double dt)
 { // przeliczenie obciążenia baterii
 	if (lowVoltage.HasCircuit())
 	{
+		auto &circuit{lowVoltage.Circuit()};
+		if (circuit.HasProgram())
+		{
+			// Observe the same actual field step as the traction calculation.
+			int shunt{ScndCtrlActualPos};
+			if ((tractionBattery || ScndInMain) && MainCtrlActualPos >= 0 && MainCtrlActualPos <= ResArraySize
+			    && RList[MainCtrlActualPos].ScndAct != 255)
+				shunt = RList[MainCtrlActualPos].ScndAct;
+			auto const last{circuit.ObservedPosition()};
+			auto const down{MainCtrlActualPos < last.main || (MainCtrlActualPos == last.main && shunt < last.shunt)};
+			auto interval{down ? CtrlDownDelay : CtrlDelay};
+			if (trainType == train_type::et22 && delayCtrlFlag && MainCtrlActualPos > 0)
+				interval = 4 * CtrlDelay;
+			(void)circuit.RequestPosition({MainCtrlActualPos, shunt}, std::max(0.0, interval));
+		}
 		lowVoltage.UpdateCircuit(dt);
 		return;
 	}

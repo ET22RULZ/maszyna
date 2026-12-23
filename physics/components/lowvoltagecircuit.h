@@ -10,6 +10,7 @@ http://mozilla.org/MPL/2.0/.
 #pragma once
 
 #include "physics/components/auxiliarybattery.h"
+#include "physics/components/contactor.h"
 #include "physics/components/lowvoltagebus.h"
 
 #include <array>
@@ -36,6 +37,37 @@ class LowVoltageCircuit
 		bool enabled{};
 	};
 
+	struct Position
+	{
+		int main{};
+		int shunt{};
+		bool operator==(Position const &) const = default;
+	};
+	using Coils = std::vector<BranchId>;
+	struct Row
+	{
+		Position position;
+		Coils on;
+	};
+	struct Phase
+	{
+		Coils on; // complete command, including windings retained from the previous phase
+		Coils waitClosed;
+		Coils waitOpen;
+		double endFraction{}; // absolute fraction of the controller switching interval
+	};
+	struct Transition
+	{
+		Position from;
+		Position to;
+		std::vector<Phase> phases;
+	};
+	struct Program
+	{
+		std::vector<Row> rows;
+		std::vector<Transition> transitions;
+	};
+
 	struct Balance
 	{
 		double sourceJ{}; // external sources at their terminals
@@ -51,6 +83,25 @@ class LowVoltageCircuit
 	[[nodiscard]] std::optional<BranchId> AddSource(Bus bus, double emf, double resistance, double fuseAmps = 0);
 	[[nodiscard]] std::optional<BranchId> AddLoad(Bus bus, double resistance, double fuseAmps = 0);
 	[[nodiscard]] std::optional<BranchId> Connect(Bus from, Bus to, double resistance, double fuseAmps = 0);
+	// One branch per winding, independent of how many auxiliary poles it drives.
+	[[nodiscard]] std::optional<BranchId> AddContactor(Bus bus, Contactor::Config const &config, double fuseAmps = 0);
+	[[nodiscard]] std::optional<BranchId> AddContact(BranchId coil, Bus from, Bus to, double wireOhms,
+	                                                 bool normallyClosed = false, double fuseAmps = 0);
+	[[nodiscard]] std::size_t CoilCount() const { return windings.size(); }
+	[[nodiscard]] BranchId CoilBranch(std::size_t index) const { return windings.at(index).branch; }
+	[[nodiscard]] Contactor const &ContactorAt(BranchId id) const;
+	[[nodiscard]] bool Commanded(BranchId id) const { return branches.at(id).enabled; }
+
+	// The position observer owns only the windings listed in the program.
+	[[nodiscard]] bool SetProgram(Program definition);
+	[[nodiscard]] bool HasProgram() const { return !program.rows.empty(); }
+	[[nodiscard]] bool RequestPosition(Position position, double switchingSeconds = 0);
+	[[nodiscard]] Position ObservedPosition() const { return observed; }
+	[[nodiscard]] bool Synchronized() const;
+	[[nodiscard]] Position AppliedPosition() const { return applied; }
+	[[nodiscard]] bool InTransition() const { return switching; }
+	[[nodiscard]] bool PositionKnown() const { return positionKnown; }
+
 	// The circuit owns the initialized pack. All its sections form one series string.
 	[[nodiscard]] std::optional<BranchId> AddBattery(Battery battery, double fuseAmps = 0);
 	[[nodiscard]] Battery const &BatteryAt(BranchId id) const;
@@ -72,7 +123,7 @@ class LowVoltageCircuit
 	[[nodiscard]] bool FuseBlown(BranchId id) const { return branches.at(id).blown; }
 
   private:
-	enum class Kind { source, load, link, currentLoad, powerLoad };
+	enum class Kind { source, load, link, currentLoad, powerLoad, coil };
 	enum class Region { linear, blocked, limited };
 	struct Branch
 	{
@@ -90,10 +141,37 @@ class LowVoltageCircuit
 		double knee{};
 		Region region{Region::linear};
 		std::optional<std::size_t> pack{};
+		std::optional<std::size_t> winding{}; // coil or mechanically linked pole
+		bool normallyClosed{};
+		bool programmed{};
 
 		[[nodiscard]] double Conductance(double volts) const;
 		[[nodiscard]] bool Conducts(bool batteryOn) const;
 	};
+	struct Winding
+	{
+		Contactor model;
+		BranchId branch;
+	};
+	std::vector<Winding> windings;
+	double trialSeconds{};
+	Program program;
+	Position applied{};
+	Position observed{};
+	Position previous{};
+	bool switching{};
+	double switchingTime{};
+	std::optional<Phase> interlock;
+	std::size_t phaseIndex{};
+	double switchingElapsed{};
+	bool positionKnown{true};
+
+	[[nodiscard]] bool isCoil(BranchId id) const;
+	void command(Coils const &on);
+	[[nodiscard]] double prepareContacts(double seconds);
+	[[nodiscard]] Contactor::Trial evaluate(Winding const &coil, double seconds) const;
+	[[nodiscard]] double conductance(Branch const &branch, double volts) const;
+
 	struct Pack
 	{
 		Battery model;

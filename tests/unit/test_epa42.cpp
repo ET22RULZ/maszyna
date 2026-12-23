@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <iomanip>
 #include <numbers>
@@ -602,4 +603,76 @@ TEST_CASE("EPA42: a one-branch reverse restriction holds at 7 but still permits 
 	engine.run(1);
 	CHECK(engine->MainCtrlActualPos == 0);
 	CHECK_FALSE(engine->lineContactors.IsClosed());
+}
+
+TEST_CASE("EPA42: observe the eight SO changes on 4 to 5 and use the field step from RList")
+{
+	test::vehicle engine{automaticLocomotive()};
+	auto &cab{engine.physics()};
+	auto &net{cab.lowVoltage.Circuit()};
+	using Bus = physics::LowVoltageBus;
+	REQUIRE(net.AddSource(Bus::control, 110, 0.1));
+	// Figure 2 gives the steady states only. Independent actuators and their parameters are test assumptions.
+	physics::Contactor::Config config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03, 110};
+	physics::LowVoltageCircuit::Coils onFour;
+	physics::LowVoltageCircuit::Coils onFive;
+	for (int i = 1; i <= 8; ++i)
+	{
+		config.name = std::format("SO{}", i);
+		auto const id{net.AddContactor(Bus::control, config).value()};
+		(i <= 6 ? onFour : onFive).push_back(id);
+	}
+	physics::LowVoltageCircuit::Coils all{onFour};
+	all.insert(all.end(), onFive.begin(), onFive.end());
+	REQUIRE(net.SetProgram({{{{}, {}}, {{4, 0}, onFour}, {{5, 0}, onFive}, {{12, 1}, all}}, {}}));
+	cab.MainCtrlActualPos = 4;
+	cab.UpdateBatteryVoltage(0.2);
+	cab.MainCtrlActualPos = 5;
+	cab.UpdateBatteryVoltage(0.01);
+	REQUIRE(cab.lowVoltage.CircuitSettled());
+	REQUIRE(net.CoilCount() == 8);
+	for (std::size_t i = 0; i < net.CoilCount(); ++i)
+	{
+		auto const id{net.CoilBranch(i)};
+		CHECK(net.Commanded(id) == (i >= 6));
+		CHECK(net.ContactorAt(id).Closed() == (i < 6));
+	}
+	cab.UpdateBatteryVoltage(0.1);
+	for (auto const id : all)
+		CHECK(net.ContactorAt(id).Closed() == net.Commanded(id));
+	cab.MainCtrlActualPos = 12;
+	cab.ScndCtrlActualPos = 0;
+	cab.UpdateBatteryVoltage(0.2);
+	CHECK(net.PositionKnown());
+	CHECK(net.AppliedPosition().shunt == 1);
+	CHECK(cab.ScndCtrlActualPos == 0);
+}
+
+TEST_CASE("EPA42: a failed LV pickup cannot stop the actual automatic starting sequence")
+{
+	test::vehicle engine{automaticLocomotive(), 0.0, "test", 1};
+	prepare(engine);
+	auto &cab{engine.physics()};
+	auto &net{cab.lowVoltage.Circuit()};
+	using Bus = physics::LowVoltageBus;
+	REQUIRE(net.AddSource(Bus::battery, 110, 0.1));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.01));
+	physics::Contactor::Config const config{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03};
+	auto const coil{net.AddContactor(Bus::control, config, 0.1).value()};
+	physics::LowVoltageCircuit::Program table;
+	table.rows = {{{}, {}}, {{1, 0}, {coil}}, {{2, 0}, {coil}}, {{3, 0}, {}}};
+	table.transitions = {{{}, {1, 0}, {{{coil}, {coil}, {}, 0.5}}}};
+	REQUIRE(net.SetProgram(table));
+	for (int n = 0; n < 3; ++n)
+		REQUIRE(cab.IncMainCtrl(1));
+	for (int i = 0; i < 3000 && cab.MainCtrlActualPos < 3; ++i)
+		engine.run(0.01);
+	REQUIRE(cab.lowVoltage.CircuitSettled());
+	CHECK(net.FuseBlown(coil));
+	CHECK_FALSE(net.ContactorAt(coil).Closed());
+	CHECK(net.InTransition());
+	CHECK_FALSE(net.Synchronized());
+	CHECK(cab.lineContactors.IsClosed());
+	CHECK(cab.MainCtrlActualPos == 3);
+	CHECK(net.ObservedPosition().main == 3);
 }

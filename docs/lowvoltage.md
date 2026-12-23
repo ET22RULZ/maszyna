@@ -109,7 +109,7 @@ Individual devices can later implement their own dropout and restart logic.
 ## Solving and accounting
 
 1. The vehicle passes elapsed simulation time to `UpdateCircuit`. A circuit
-   with batteries divides long steps into intervals of at most 10 ms.
+   with batteries or coils divides long steps into intervals of at most 10 ms.
    Optional `SwitchEvent` entries specify an offset in seconds, a branch
    index and its new enabled state. Supply them in time order. Changes at
    the same offset take effect together. A change at the end of the step
@@ -137,9 +137,118 @@ Individual devices can later implement their own dropout and restart logic.
    battery's own kWh counter integrates the evolving polarization and OCV
    over that interval, so the two measures converge as the step shrinks.
 
+## Windings and contact positions
+
+Register one `AddContactor` branch per independently fed winding. A relay,
+contactor, valve or breaker holding magnet can use the same DC model.
+Separate holding and valve windings each consume current. Multiple poles on
+the same armature share one winding. `AddContact` connects two local buses
+through a normally open or normally closed pole with the specified wire
+resistance plus the configured contact resistance. These poles are optional.
+An observed traction contactor needs only its winding.
+
+The winding follows `L dI/dt = U - R I` at the solved bus voltage. Nominal
+voltage identifies the rating. Actual current must continuously exceed the
+pickup threshold or fall below the dropout threshold for the corresponding
+mechanical delay. Both delays are positive. Closure inserts the optional
+series economizer. Loss of feed ends bus draw immediately. Residual winding
+current decays through the model resistance, without arc or flyback voltage
+simulation.
+
+During each interval of up to 10 ms the solver balances the mean winding
+current from the exponential solution. It shortens and re-solves the
+interval at the first contact change or timed phase boundary. All windings
+advance together. A failed solve rolls back the full step including the
+phase timer. The diagnostic panel lists each winding by schematic name
+(or branch index), command, instantaneous winding current, armature and
+fuse. `Current(id)` gives the last interval's mean bus current.
+`ContactorAt(id).Current()` and `.Closed()` report the end state.
+
+### Position table and directional transitions
+
+This example uses synthetic windings and timings. Each row or phase lists
+the **complete** set of commanded windings. Here K stays energized while
+A releases. After A opens and the controller reaches 40% of its switching
+interval, B and C receive power together. Both must close and the controller
+must reach 80% before the final command adds D.
+
+```cpp
+using Circuit = physics::LowVoltageCircuit;
+using Bus = physics::LowVoltageBus;
+auto &net = supply.Circuit(); // already wired to a control supply
+auto addCoil = [&net](char const *name) {
+    physics::Contactor::Config c{110, 110, 2.2, 0.7, 0.2, 0.05, 0.03, 110, 0.001, name};
+    return net.AddContactor(Bus::control, c).value();
+};
+auto const k = addCoil("K");
+auto const a = addCoil("A");
+auto const b = addCoil("B");
+auto const c = addCoil("C");
+auto const d = addCoil("D");
+Circuit::Program table;
+table.rows = {
+    {{0, 0}, {}},
+    {{7, 0}, {k, a}},
+    {{8, 0}, {k, b, c, d}}
+};
+table.transitions = {
+    {{7, 0}, {8, 0}, {
+        {{k},       {},     {a}, 0.4},
+        {{k, b, c}, {b, c}, {},  0.8}
+    }},
+    {{8, 0}, {7, 0}, {
+        {{k}, {}, {b, c, d}, 0.4}
+    }}
+};
+if (!net.SetProgram(table))
+    return false;
+```
+
+A position is the pair of actual main and field steps. The vehicle reads
+the field step from `RList` when the traction calculation does. Standalone
+tests call `RequestPosition({8, 0}, 0.1)` before `Update`. Phase fields in
+order are commands, required closed armatures, required open armatures
+and an absolute end fraction in the range 0 to 1. Fractions must be
+nondecreasing. Zero makes a phase depend solely on the contact checks.
+
+The observed position change starts the clock. The vehicle uses
+`CtrlDelay` on ascent, `CtrlDownDelay` on descent and four times
+`CtrlDelay` during the ET22 group change. The example's 40% threshold
+means 40 ms on a 100 ms ascent and 60 ms on a 150 ms descent. Repeated
+observations of the same notch never restart the clock. A late release
+does not shift later deadlines. Electrical and mechanical parameters
+retain their physical values regardless of controller speed.
+
+A new actual position replaces the previous schedule without queuing
+notches. A pending contact interlock still holds the existing commands
+until the feedback matches. The observer then follows the latest transition.
+A missing transition applies the row directly once interlocks permit.
+A failed pickup can hold the LV program indefinitely while the traction
+controller continues. Zero cancels the interlock and removes programmed
+commands, leaving the mechanical delays intact. A missing row does the same and sets
+`PositionKnown()` false. Auxiliary branches outside the command sets remain
+independent and can use `SetEnabled` or timed events.
+
+`ObservedPosition()` follows the controller. `AppliedPosition()` is the last
+row reached by the program. `Synchronized()` requires a known row, no
+pending phase and matching armatures on all programmed coils. The observer never writes the traction
+controller, PSR, line contactors, motor connections or starting resistance.
+
+### EPA42 example from figure 2
+
+| Actual notch | SO contacts closed | SO contacts open |
+| --- | --- | --- |
+| 4 | SO1 through SO6 | SO7 and SO8 |
+| 5 | SO7 and SO8 | SO1 through SO6 |
+
+The EPA42 test covers these eight states. It assumes one normally open
+pole per synthetic winding. Figure 2 specifies steady contact positions.
+It does not establish the grouping of drive mechanisms, winding ratings
+or switching delays. The example above is independent of that diagram.
+
 ## Integration boundary
 
 Wired vehicles bypass the legacy voltage drain and end-of-step supply
 assignment. The coupling code sees local control and converter voltages.
-Trainline feedback, converter input power, coil dynamics, vehicle file
+Trainline feedback, converter input power, vehicle file
 entries and persistence of the complete network remain outside this stage.

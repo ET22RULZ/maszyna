@@ -931,6 +931,28 @@ debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
 
     Output.emplace_back( m_buffer.data(), Global.UITextColor );
 
+    auto const &circuit{physics.lowVoltage.Circuit()};
+    if (circuit.CoilCount() > 0) {
+        auto const position{circuit.ObservedPosition()};
+        if (circuit.HasProgram()) {
+            auto status{circuit.Synchronized() ? STR("Synchronized") : STR("Contact mismatch")};
+            if (circuit.InTransition())
+                status = STR("Switching / interlocked");
+            Output.emplace_back(std::format("{} {}/{}  {}", STR("LV position"), position.main, position.shunt,
+                                            circuit.PositionKnown() ? status : STR("Missing row")), Global.UITextColor);
+        }
+        Output.emplace_back(STR("LV coil   Command   Current   Armature"), Global.UITextColor);
+        for (std::size_t i = 0; i < circuit.CoilCount(); ++i) {
+            auto const id{circuit.CoilBranch(i)};
+            auto const &coil{circuit.ContactorAt(id)};
+            auto const &name{coil.Definition().name};
+            Output.emplace_back(std::format("{:<9} {:<7} {:6.3f} A   {}{}", name.empty() ? std::to_string(id) : name,
+                                            circuit.Commanded(id) ? STR("On") : STR("Off"), coil.Current(),
+                                            coil.Closed() ? STR("Closed") : STR("Open"),
+                                            circuit.FuseBlown(id) ? STR(" (fuse blown)") : ""), Global.UITextColor);
+        }
+    }
+
     std::snprintf(
         m_buffer.data(), m_buffer.size(),
 	    STR_C("Controllers:\n master: %d(%d), secondary: %s\nEngine output: %.1f, current: %.0f\nRevolutions:\n engine: %.0f, motors: %.0f\n engine fans: %.0f, motor fans: %.0f+%.0f, cooling fans: %.0f+%.0f"),
