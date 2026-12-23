@@ -102,7 +102,7 @@ void physics::Vehicle::UpdateBatteryVoltage(double dt)
 { // przeliczenie obciążenia baterii
 	if (lowVoltage.HasCircuit())
 	{
-		lowVoltage.UpdateCircuit();
+		lowVoltage.UpdateCircuit(dt);
 		return;
 	}
 	using enum TEngineType;

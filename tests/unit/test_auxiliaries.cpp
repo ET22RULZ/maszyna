@@ -141,3 +141,35 @@ TEST_CASE("auxiliaries: a wired EU07 uses measured bus voltages throughout the v
 	CHECK(supply.Is110vAvailable());
 	CHECK(circuit.Current(*battery) == 0);
 }
+
+TEST_CASE("auxiliaries: the EU07 vehicle passes simulation time to the battery exactly once")
+{
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &supply{engine->lowVoltage};
+	auto &net{supply.Circuit()};
+	physics::AuxiliaryBattery lead;
+	auto &c{lead.config};
+	c.sectionCount = 1;
+	c.cellsPerSection = 50;
+	c.capacityAh = 60;
+	c.ocv = {{0, 2}, {1, 2}};
+	c.cellOhmicResistance = 0.002;
+	c.timeConstant = 10;
+	c.peakCurrent = 80;
+	c.minCellVoltage = 1.7;
+	c.maxCellVoltage = 2.45;
+	REQUIRE(lead.Initialize(0.5));
+	auto const pack{net.AddBattery(std::move(lead))};
+	REQUIRE(pack);
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 10, 50));
+	engine->BatterySwitch(true, range_t::local);
+	engine.run(1);
+	CHECK(supply.Voltage24v() == doctest::Approx(98));
+	CHECK(std::get<physics::AuxiliaryBattery>(net.BatteryAt(*pack)).TakeSnapshot().deliveredKwh * 3.6e6 == doctest::Approx(990));
+	engine->BatterySwitch(false, range_t::local);
+	engine.run(1);
+	CHECK_FALSE(supply.IsAvailable());
+	CHECK(std::get<physics::AuxiliaryBattery>(net.BatteryAt(*pack)).TakeSnapshot().deliveredKwh * 3.6e6 == doctest::Approx(990));
+}

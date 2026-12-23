@@ -17,6 +17,7 @@ namespace physics
 {
 namespace
 {
+constexpr double currentTolerance{1e-8}; // A per bus
 constexpr auto busCount{static_cast<std::size_t>(LowVoltageBus::count)};
 using Voltages = std::array<double, busCount>;
 
@@ -82,6 +83,16 @@ double branchCurrent(double const from, double const to, double const resistance
 		return 0;
 	return (from - to) / resistance;
 }
+
+// A current-limited source against a near-equal current demand can reduce the
+// trial voltage by the same small fraction on every pass. Extrapolate the last
+// two contracting steps (Aitken delta squared) and verify KCL on the next pass.
+double accelerated(double const volts, double const delta, double const previous, double const upper)
+{
+	if (delta * previous <= 0 || std::abs(delta) >= std::abs(previous))
+		return volts;
+	return std::clamp(volts + delta * delta / (previous - delta), 0.0, upper);
+}
 } // namespace
 
 bool LowVoltageCircuit::Branch::Conducts(bool const batteryOn) const
@@ -117,9 +128,48 @@ std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::Connect(Bus const 
 	return add({Kind::link, from, to, 0, resistance, fuseAmps});
 }
 
+std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddCurrentLoad(Bus const bus, double const amps,
+                                                                             double const kneeVoltage, double const fuseAmps)
+{
+	if (!std::isfinite(amps) || amps <= 0 || !std::isfinite(kneeVoltage) || kneeVoltage <= 0)
+		return std::nullopt;
+	Branch branch{Kind::currentLoad, bus, bus, 0, kneeVoltage / amps, fuseAmps};
+	branch.demand = amps;
+	branch.knee = kneeVoltage;
+	return add(branch);
+}
+
+std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddPowerLoad(Bus const bus, double const watts,
+                                                                         double const kneeVoltage, double const fuseAmps)
+{
+	if (!std::isfinite(watts) || watts <= 0 || !std::isfinite(kneeVoltage) || kneeVoltage <= 0)
+		return std::nullopt;
+	Branch branch{Kind::powerLoad, bus, bus, 0, kneeVoltage * kneeVoltage / watts, fuseAmps};
+	branch.demand = watts;
+	branch.knee = kneeVoltage;
+	return add(branch);
+}
+
+double LowVoltageCircuit::Branch::Conductance(double const volts) const
+{
+	if (volts > knee && kind == Kind::currentLoad)
+		return demand / volts;
+	if (volts > knee && kind == Kind::powerLoad)
+		return demand / volts / volts;
+	return 1 / resistance;
+}
+
+bool LowVoltageCircuit::LimitSource(BranchId const id, double const amps)
+{
+	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || !std::isfinite(amps) || amps <= 0)
+		return false;
+	branches[id].currentLimit = amps;
+	return true;
+}
+
 bool LowVoltageCircuit::SetSource(BranchId const id, double const emf, double const resistance)
 {
-	if (id >= branches.size() || branches[id].kind != Kind::source || !validElement(emf, resistance))
+	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || !validElement(emf, resistance))
 		return false;
 	branches[id].emf = emf;
 	branches[id].resistance = resistance;
@@ -151,11 +201,15 @@ void LowVoltageCircuit::updateVoltages(bool const batteryOn)
 			continue;
 		auto const from{static_cast<std::size_t>(branch.from)};
 		auto const to{static_cast<std::size_t>(branch.to)};
-		if (branch.kind == Kind::link)
+		if (branch.region == Region::blocked)
+			continue;
+		if (branch.region == Region::limited)
+			nodes[from].injection += branch.currentLimit;
+		else if (branch.kind == Kind::link)
 			nodes[std::min(from, to)].links[std::max(from, to)] += 1 / branch.resistance;
 		else
 		{
-			nodes[from].ground += 1 / branch.resistance;
+			nodes[from].ground += branch.Conductance(readings[from].voltage);
 			nodes[from].injection += branch.emf / branch.resistance;
 		}
 	}
@@ -164,9 +218,8 @@ void LowVoltageCircuit::updateVoltages(bool const batteryOn)
 		readings[i] = {result[i]};
 }
 
-bool LowVoltageCircuit::updateCurrents(bool const batteryOn)
+double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 {
-	bool opened{};
 	for (auto &branch : branches)
 	{
 		branch.current = 0;
@@ -177,11 +230,16 @@ bool LowVoltageCircuit::updateCurrents(bool const batteryOn)
 		switch (branch.kind)
 		{
 		case Kind::source:
-			branch.current = branchCurrent(branch.emf, from.voltage, branch.resistance);
+			if (branch.region != Region::blocked)
+				branch.current = branchCurrent(branch.emf, from.voltage, branch.resistance);
+			if (branch.currentLimit > 0)
+				branch.current = std::clamp(branch.current, 0.0, branch.currentLimit);
 			from.sourceCurrent += branch.current;
 			break;
 		case Kind::load:
-			branch.current = from.voltage / branch.resistance;
+		case Kind::currentLoad:
+		case Kind::powerLoad:
+			branch.current = from.voltage * branch.Conductance(from.voltage);
 			from.loadCurrent += branch.current;
 			break;
 		case Kind::link:
@@ -190,22 +248,112 @@ bool LowVoltageCircuit::updateCurrents(bool const batteryOn)
 			to.linkCurrent -= branch.current;
 			break;
 		}
-		if (branch.fuseAmps > 0 && std::abs(branch.current) > branch.fuseAmps * (1 + 1e-10))
-		{
-			branch.blown = true;
-			opened = true;
-		}
 	}
-	return opened;
+	double error{};
+	for (auto const &bus : readings)
+	{
+		auto const residual{bus.sourceCurrent - bus.loadCurrent - bus.linkCurrent};
+		if (!std::isfinite(bus.voltage) || bus.voltage < 0 || !std::isfinite(residual))
+			return std::numeric_limits<double>::infinity();
+		error = std::max(error, std::abs(residual));
+	}
+	return error;
 }
 
-void LowVoltageCircuit::Update(bool const batteryOn)
+// Remove reverse-biased converters before limiting the remaining sources. Otherwise an
+// unloaded pair can be mistaken for an overload solely due to circulating current.
+bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 {
-	// Every retry has at least one fewer conducting branch. Publish only the final readings.
-	do
+	bool changed{};
+	for (auto &branch : branches)
 	{
+		if (branch.currentLimit == 0 || !branch.Conducts(batteryOn))
+			continue;
+		auto const volts{Reading(branch.from).voltage};
+		auto const amps{branchCurrent(branch.emf, volts, branch.resistance)};
+		if (amps < 0 && branch.region != Region::blocked)
+		{
+			branch.region = Region::blocked;
+			changed = true;
+		}
+	}
+	if (changed)
+		return true;
+	for (auto &branch : branches)
+	{
+		if (branch.currentLimit == 0 || !branch.Conducts(batteryOn))
+			continue;
+		auto const amps{branchCurrent(branch.emf, Reading(branch.from).voltage, branch.resistance)};
+		if (amps <= 0 && branch.region == Region::blocked)
+			continue;
+		// At the exact knee the two equations are equivalent. Keep the active one
+		// when reconstructing current from the voltage loses a few ulps.
+		if (branch.region != Region::blocked && std::abs(amps - branch.currentLimit) < currentTolerance * 0.01)
+			continue;
+		auto const region{amps > branch.currentLimit ? Region::limited : Region::linear};
+		if (region != branch.region)
+		{
+			branch.region = region;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+bool LowVoltageCircuit::settle(bool const batteryOn, unsigned const iterationLimit)
+{
+	// Start at the upper voltage bound to find the high-voltage operating point of a power load.
+	double upper{};
+	for (auto &branch : branches)
+	{
+		if (!branch.pack)
+			branch.region = Region::linear;
+		if (branch.Conducts(batteryOn) && branch.region != Region::blocked)
+			upper = std::max(upper, branch.emf);
+	}
+	for (auto &bus : readings)
+		bus.voltage = upper;
+
+	Voltages previous{};
+	bool extrapolate{};
+	for (unsigned iteration = 0; iteration < iterationLimit; ++iteration)
+	{
+		// Near current saturation a constant-power load may have no upper root.
+		// Spend the remaining budget approaching the resistive region from below.
+		if (iterationLimit >= 8 && iteration == iterationLimit / 2)
+		{
+			for (auto &bus : readings)
+				bus.voltage = 0;
+			extrapolate = false;
+		}
+		Voltages before{};
+		std::ranges::transform(readings, before.begin(), &LowVoltageReading::voltage);
+		++balance.iterations;
 		updateVoltages(batteryOn);
-	} while (updateCurrents(batteryOn));
+		auto const error{updateCurrents(batteryOn)};
+		if (!std::isfinite(error))
+			return false;
+		if (selectRegions(batteryOn))
+		{
+			extrapolate = false;
+			continue;
+		}
+		if (error <= currentTolerance)
+		{
+			balance.maxResidual = std::max(balance.maxResidual, error);
+			return true;
+		}
+		for (std::size_t i = 0; i < busCount; ++i)
+		{
+			auto &volts{readings[i].voltage};
+			auto const delta{volts - before[i]};
+			if (extrapolate)
+				volts = accelerated(volts, delta, previous[i], upper);
+			previous[i] = delta;
+		}
+		extrapolate = !extrapolate;
+	}
+	return false;
 }
 
 } // namespace physics

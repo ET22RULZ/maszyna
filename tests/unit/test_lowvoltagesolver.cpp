@@ -1,0 +1,437 @@
+#include "doctest.h"
+#include "physics/components/lowvoltage.h"
+
+#include <array>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace
+{
+using Circuit = physics::LowVoltageCircuit;
+using Bus = physics::LowVoltageBus;
+using Lead = physics::AuxiliaryBattery;
+using Nickel = physics::AuxiliaryBatteryFor<physics::StorageTechnology::nickelIron>;
+using doctest::Approx;
+
+// Constant OCV and no polarization isolate network integration from cell dynamics.
+Lead lead(double const soc = 0.5)
+{
+	Lead battery;
+	auto &c{battery.config};
+	c.sectionCount = 1;
+	c.cellsPerSection = 50;
+	c.capacityAh = 60;
+	c.ocv = {{0, 2}, {1, 2}};
+	c.cellOhmicResistance = 0.002;
+	c.timeConstant = 10;
+	c.peakCurrent = 80;
+	c.chargeCurrent = 25;
+	c.chargeEfficiency = 0.9;
+	c.minCellVoltage = 1.7;
+	c.maxCellVoltage = 2.45;
+	REQUIRE(battery.Initialize(soc));
+	return battery;
+}
+} // namespace
+
+TEST_CASE("nn solver: the converter supplies 40 A and the battery the remaining 15 A")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead())};
+	auto const converter{net.AddSource(Bus::converter, 110, 0.1)};
+	REQUIRE(pack);
+	REQUIRE(converter);
+	REQUIRE(net.LimitSource(*converter, 40));
+	REQUIRE(net.Connect(Bus::converter, Bus::control, 0.02));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.02));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 55, 60));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(*converter) == Approx(40));
+	CHECK(net.Current(*pack) == Approx(15));
+	CHECK(net.Reading(Bus::control).voltage == Approx(98.2));
+	auto const &battery{std::get<Lead>(net.BatteryAt(*pack))};
+	CHECK(battery.StateOfCharge() == Approx(0.5 - 15.0 / (3600 * 60)).epsilon(1e-10));
+	CHECK(battery.TakeSnapshot().deliveredKwh == Approx(98.5 * 15 / 3.6e6).epsilon(1e-10));
+}
+
+TEST_CASE("nn solver: converter takes the load and charges the battery with the surplus")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead())};
+	auto const converter{net.AddSource(Bus::control, 110, 0.1)};
+	REQUIRE(pack);
+	REQUIRE(converter);
+	REQUIRE(net.LimitSource(*converter, 25));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 10, 50));
+	REQUIRE(net.Update(true, 0.5));
+	CHECK(net.Current(*converter) == Approx(25));
+	CHECK(net.Current(*pack) == Approx(-15));
+	auto const &balance{net.LastBalance()};
+	CHECK(balance.maxResidual < 1e-8);
+	CHECK(balance.batteryJ == Approx(-15 * 101.5 * 0.5));
+	CHECK(balance.wireJ == Approx(15 * 15 * 0.1 * 0.5));
+	CHECK(balance.sourceJ + balance.batteryJ == Approx(balance.wireJ + balance.loadJ).epsilon(1e-9));
+	auto const &battery{std::get<Lead>(net.BatteryAt(*pack))};
+	CHECK(battery.TakeSnapshot().receivedKwh == Approx(-balance.batteryJ / 3.6e6).epsilon(1e-12));
+	CHECK(battery.RemainingCapacityAh({Lead::Mode::discharge, 1}) == Approx(30 + 0.9 * 15 * 0.5 / 3600).epsilon(1e-10));
+}
+
+TEST_CASE("nn solver: constant power selects the upper voltage root and settles before fuse checks")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 100, 1));
+	auto const equipment{net.AddPowerLoad(Bus::control, 1600, 40, 21)};
+	REQUIRE(equipment);
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.LastBalance().iterations > 1);
+	CHECK(net.Reading(Bus::control).voltage == Approx(80));
+	CHECK(net.Current(*equipment) == Approx(20));
+	CHECK_FALSE(net.FuseBlown(*equipment));
+	CHECK(net.LastBalance().loadJ == Approx(1600));
+	CHECK(net.LastBalance().sourceJ == Approx(1600));
+}
+
+TEST_CASE("nn solver: converter overload and reverse isolation work without a battery")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::control, 110, 0.05)};
+	REQUIRE(source);
+	REQUIRE(net.LimitSource(*source, 40));
+	REQUIRE(net.AddLoad(Bus::control, 2));
+	REQUIRE(net.Update(false, 1));
+	CHECK(net.Current(*source) == Approx(40));
+	CHECK(net.Reading(Bus::control).voltage == Approx(80));
+	CHECK(net.LastBalance().sourceJ == Approx(3200));
+	REQUIRE(net.AddSource(Bus::control, 120, 0.1));
+	REQUIRE(net.Update(false, 0.1));
+	CHECK(net.Current(*source) == 0);
+	CHECK(net.Reading(Bus::control).voltage == Approx(120 * 2 / 2.1));
+}
+
+TEST_CASE("nn solver: current overload just beyond the converter limit enters the resistive region")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::converter, 110, 0.05)};
+	REQUIRE(source);
+	REQUIRE(net.LimitSource(*source, 40));
+	REQUIRE(net.AddCurrentLoad(Bus::converter, 40.1, 60));
+	REQUIRE(net.Update(false, 0.1));
+	CHECK(net.Reading(Bus::converter).voltage == Approx(60 * 40 / 40.1));
+	CHECK(net.Current(*source) == Approx(40));
+}
+
+TEST_CASE("nn solver: simultaneous switch events have no intermediate energy or fuse pulse")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead())};
+	auto const link{net.Connect(Bus::battery, Bus::control, 0.1, 12)};
+	auto const first{net.AddLoad(Bus::control, 9.8)};
+	auto const second{net.AddLoad(Bus::control, 19.8)};
+	REQUIRE(pack);
+	REQUIRE(link);
+	REQUIRE(first);
+	REQUIRE(second);
+	REQUIRE(net.SetEnabled(*second, false));
+	std::array const events{Circuit::SwitchEvent{0.003, *second, true}, Circuit::SwitchEvent{0.003, *first, false},
+	                        Circuit::SwitchEvent{0.008, *link, false}};
+	REQUIRE(net.Update(true, 0.01, events));
+	CHECK(net.LastBalance().intervals == 3);
+	CHECK_FALSE(net.FuseBlown(*link));
+	CHECK(net.Reading(Bus::control).voltage == 0);
+	CHECK(net.Current(*pack) == 0);
+	CHECK(net.LastBalance().loadJ == Approx(0.003 * 10 * 98 + 0.005 * 5 * 99));
+	auto const &battery{std::get<Lead>(net.BatteryAt(*pack))};
+	CHECK(battery.RemainingCapacityAh({Lead::Mode::discharge, 1}) == Approx(30 - 0.055 / 3600).epsilon(1e-12));
+}
+
+TEST_CASE("nn solver: a switch at step end changes the published readings only")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead())};
+	auto const load{net.AddLoad(Bus::battery, 9.9)};
+	REQUIRE(pack);
+	REQUIRE(load);
+	std::array const off{Circuit::SwitchEvent{0.01, *load, false}};
+	REQUIRE(net.Update(true, 0.01, off));
+	CHECK(net.Current(*pack) == 0);
+	CHECK(net.LastBalance().batteryJ == Approx(9.9));
+	CHECK(net.Reading(Bus::battery).voltage == Approx(100));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.LastBalance().batteryJ == 0);
+}
+
+TEST_CASE("nn solver: a failed later interval rolls back energy, switching and fuse trips")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead())};
+	auto const shorted{net.AddLoad(Bus::battery, 2, 20)};
+	auto const load{net.AddPowerLoad(Bus::battery, 300, 60)};
+	REQUIRE(pack);
+	REQUIRE(shorted);
+	REQUIRE(load);
+	REQUIRE(net.AddLoad(Bus::battery, 20));
+	REQUIRE(net.SetEnabled(*load, false));
+	std::array const events{Circuit::SwitchEvent{0.005, *load, true}};
+	CHECK_FALSE(net.Update(true, 0.01, events, 1));
+	CHECK_FALSE(net.FuseBlown(*shorted));
+	CHECK(net.LastBalance().intervals == 0);
+	CHECK(std::get<Lead>(net.BatteryAt(*pack)).StateOfCharge() == 0.5);
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.FuseBlown(*shorted));
+	CHECK(net.Current(*load) == 0);
+	auto const &battery{std::get<Lead>(net.BatteryAt(*pack))};
+	CHECK(battery.TakeSnapshot().deliveredKwh == Approx(net.LastBalance().loadJ / 3.6e6).epsilon(1e-12));
+}
+
+TEST_CASE("nn solver: depleted, overloaded and fully charged strings cannot supply impossible current")
+{
+	Circuit net;
+	SUBCASE("depleted battery still accepts charge")
+	{
+		auto const pack{net.AddBattery(lead(0))};
+		REQUIRE(pack);
+		REQUIRE(net.AddLoad(Bus::battery, 10));
+		REQUIRE(net.Update(true, 0.01));
+		CHECK(net.Current(*pack) == 0);
+		CHECK(net.Reading(Bus::battery).voltage == 0);
+		auto const converter{net.AddSource(Bus::battery, 104, 0.1)};
+		REQUIRE(converter);
+		REQUIRE(net.LimitSource(*converter, 20));
+		REQUIRE(net.Update(true, 0.01));
+		CHECK(net.Current(*pack) < 0);
+		CHECK(std::get<Lead>(net.BatteryAt(*pack)).StateOfCharge() > 0);
+	}
+	SUBCASE("protection opens an overloaded string")
+	{
+		auto const pack{net.AddBattery(lead())};
+		REQUIRE(pack);
+		REQUIRE(net.AddLoad(Bus::battery, 0.9));
+		REQUIRE(net.Update(true, 0.01));
+		CHECK(net.Reading(Bus::battery).voltage == 0);
+		CHECK(std::get<Lead>(net.BatteryAt(*pack)).StateOfCharge() == 0.5);
+	}
+	SUBCASE("full battery cannot absorb power")
+	{
+		auto const pack{net.AddBattery(lead(1))};
+		REQUIRE(pack);
+		REQUIRE(net.AddSource(Bus::battery, 104, 0.1));
+		REQUIRE(net.Update(true, 0.01));
+		CHECK(net.Current(*pack) == 0);
+		CHECK(net.LastBalance().sourceJ == 0);
+		CHECK(net.Reading(Bus::battery).voltage == Approx(104));
+	}
+	SUBCASE("battery runs dry after four milliseconds")
+	{
+		auto const pack{net.AddBattery(lead(0.004 * 10 / 3600 / 60))};
+		REQUIRE(pack);
+		REQUIRE(net.AddLoad(Bus::battery, 9.9));
+		REQUIRE(net.Update(true, 0.01));
+		CHECK(net.Current(*pack) == 0);
+		CHECK(net.LastBalance().intervals == 2);
+		CHECK(net.LastBalance().batteryJ == Approx(0.004 * 10 * 99));
+		CHECK(std::get<Lead>(net.BatteryAt(*pack)).StateOfCharge() == 0);
+	}
+}
+
+TEST_CASE("nn solver: invalid equipment and time inputs fail without mutating state")
+{
+	Circuit net;
+	CHECK_FALSE(net.AddBattery(Lead{}));
+	CHECK_FALSE(net.AddPowerLoad(Bus::control, 1, 0));
+	CHECK_FALSE(net.AddCurrentLoad(Bus::battery, -1, 2));
+	CHECK_FALSE(net.AddPowerLoad(Bus::battery, std::numeric_limits<double>::infinity(), 2));
+	auto const pack{net.AddBattery(lead())};
+	REQUIRE(pack);
+	CHECK_FALSE(net.SetSource(*pack, 1, 1));
+	CHECK_FALSE(net.LimitSource(*pack, 2));
+	CHECK_FALSE(net.Update(true, -1));
+	CHECK_FALSE(net.Update(true, std::numeric_limits<double>::quiet_NaN()));
+	CHECK_FALSE(net.Update(true, 0.1, {}, 0));
+	std::array const late{Circuit::SwitchEvent{0.2, *pack, false}};
+	std::array const unknown{Circuit::SwitchEvent{0, *pack + 1, false}};
+	std::array const unordered{Circuit::SwitchEvent{0.01, *pack, false}, Circuit::SwitchEvent{0.005, *pack, true}};
+	CHECK_FALSE(net.Update(true, 0.1, late));
+	CHECK_FALSE(net.Update(true, 0.1, unknown));
+	CHECK_FALSE(net.Update(true, 0.1, unordered));
+	REQUIRE(net.Update(true));
+	CHECK(net.Reading(Bus::battery).voltage == Approx(100));
+}
+
+namespace
+{
+Nickel nickel()
+{
+	Nickel battery;
+	auto &c{battery.config};
+	c.cellCount = 72;
+	c.capacityAh = 60;
+	c.ocv = {{0, 1.105}, {0.05, 1.23}, {0.2, 1.28}, {0.5, 1.318}, {0.8, 1.33}, {1, 1.385}};
+	c.cellOhmicResistance = 0.00325;
+	c.discharge = {{0.0025, 15}, {0.003, 140}};
+	c.charge = {{0.005, 15}, {0.01025, 187}};
+	c.peakCurrent = 80;
+	c.chargeCurrent = 25;
+	c.minCellVoltage = 1;
+	c.maxCellVoltage = 1.8;
+	c.efficiencyEmpty = 0.95;
+	c.efficiencyFull = 0.55;
+	c.selfDischargePerDay = 0.01;
+	c.resistanceTemperatureSlope = 0.015;
+	c.leakageTemperatureSlope = 0.04;
+	c.thermal = {75000, 5, 0.003};
+	REQUIRE(battery.Initialize(0.7));
+	return battery;
+}
+
+struct Run
+{
+	double soc{};
+	double temperature{};
+	double volts{};
+	double joules{};
+	double delivered{};
+};
+
+Run runAt(int const fps)
+{
+	Circuit net;
+	auto const pack{net.AddBattery(nickel())};
+	REQUIRE(pack);
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.05));
+	auto const light{net.AddPowerLoad(Bus::control, 900, 50)};
+	REQUIRE(light);
+	REQUIRE(net.AddCurrentLoad(Bus::control, 5, 50));
+	double energy{};
+	for (int tick = 0; tick < 12 * fps; ++tick)
+	{
+		if (tick == fps * 5)
+			REQUIRE(net.SetEnabled(*light, false));
+		REQUIRE(net.Update(true, 1.0 / fps));
+		energy += net.LastBalance().loadJ + net.LastBalance().wireJ;
+	}
+	auto const &battery{std::get<Nickel>(net.BatteryAt(*pack))};
+	return {battery.StateOfCharge(), battery.Condition().temperatureC, net.Reading(Bus::control).voltage,
+	        energy, battery.TakeSnapshot().deliveredKwh * 3.6e6};
+}
+} // namespace
+
+TEST_CASE("nn solver: NiFe charge, temperature, voltage and energy converge across frame rates")
+{
+	auto const reference{runAt(1000)};
+	for (int const fps : {15, 30, 60, 144})
+	{
+		CAPTURE(fps);
+		auto const result{runAt(fps)};
+		CHECK(std::abs(result.soc - reference.soc) < 1e-7);
+		CHECK(std::abs(result.temperature - reference.temperature) < 0.001);
+		CHECK(std::abs(result.volts - reference.volts) < 0.001);
+		CHECK(std::abs(result.joules - reference.joules) < 0.2);
+		CHECK(std::abs(result.joules - result.delivered) < 0.2);
+	}
+}
+
+TEST_CASE("nn solver: an isolated NiFe pack relaxes and self-discharges exactly once per elapsed interval")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(nickel())};
+	REQUIRE(pack);
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.05));
+	REQUIRE(net.AddPowerLoad(Bus::control, 1000, 60));
+	REQUIRE(net.Update(true, 0.5));
+	auto reference{std::get<Nickel>(net.BatteryAt(*pack))};
+	auto const energy{reference.TakeSnapshot().deliveredKwh};
+	REQUIRE(energy > 0);
+	Nickel::Result step;
+	REQUIRE(reference.Update({{}, 0, 0.01}, step));
+	REQUIRE(net.Update(false, 0.01));
+	auto const &rested{std::get<Nickel>(net.BatteryAt(*pack))};
+	CHECK(net.Reading(Bus::control).voltage == 0);
+	CHECK(rested.StateOfCharge() == reference.StateOfCharge());
+	CHECK(rested.Condition().temperatureC == reference.Condition().temperatureC);
+	CHECK(rested.TakeSnapshot().cell.fastVoltage == reference.TakeSnapshot().cell.fastVoltage);
+	CHECK(rested.TakeSnapshot().deliveredKwh == energy);
+}
+
+TEST_CASE("nn solver: two packs share current, a blown load fuse contributes no energy")
+{
+	Circuit net;
+	auto const first{net.AddBattery(lead())};
+	auto const second{net.AddBattery(lead())};
+	auto const fault{net.AddLoad(Bus::battery, 2, 12)};
+	REQUIRE(first);
+	REQUIRE(second);
+	REQUIRE(fault);
+	REQUIRE(net.AddLoad(Bus::battery, 9.95));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.FuseBlown(*fault));
+	CHECK(net.Current(*fault) == 0);
+	for (auto const id : {*first, *second})
+	{
+		CHECK(net.Current(id) == Approx(5));
+		auto const &battery{std::get<Lead>(net.BatteryAt(id))};
+		CHECK(battery.TakeSnapshot().deliveredKwh * 3.6e6 == Approx(99.5 * 5 * 0.01));
+	}
+	CHECK(net.LastBalance().loadJ == Approx(9.95));
+}
+
+TEST_CASE("nn solver: converter overload with mixed electronics can settle below both knees")
+{
+	Circuit net;
+	auto const supply{net.AddSource(Bus::converter, 110, 0.219)};
+	REQUIRE(supply);
+	REQUIRE(net.LimitSource(*supply, 31));
+	REQUIRE(net.Connect(Bus::converter, Bus::control, 0.0974));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 30, 50));
+	REQUIRE(net.AddPowerLoad(Bus::control, 107, 60));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Reading(Bus::control).voltage == Approx(31 / (30.0 / 50 + 107.0 / 3600)));
+	CHECK(net.Current(*supply) == Approx(31));
+	CHECK(net.LastBalance().iterations <= 64);
+}
+
+TEST_CASE("nn solver: a damaged pack does not prevent independent supply or consume power")
+{
+	auto battery{lead()};
+	battery.TripCircuit();
+	Circuit net;
+	auto const pack{net.AddBattery(std::move(battery))};
+	REQUIRE(pack);
+	REQUIRE(net.AddSource(Bus::control, 110, 0.2));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddLoad(Bus::control, 10.8));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(*pack) == 0);
+	CHECK(net.Reading(Bus::control).voltage == Approx(108));
+}
+
+TEST_CASE("nn solver: a load exactly at the current rating does not oscillate between source regions")
+{
+	for (auto const resistance : {0.011, 0.014, 0.017})
+	{
+		Circuit net;
+		auto const converter{net.AddSource(Bus::control, 110, resistance)};
+		REQUIRE(converter);
+		REQUIRE(net.LimitSource(*converter, 1));
+		REQUIRE(net.AddLoad(Bus::control, 110 - resistance));
+		REQUIRE(net.Update(true, 0.1));
+		CHECK(net.Current(*converter) == Approx(1));
+		CHECK(net.LastBalance().iterations <= 2);
+	}
+}
+
+TEST_CASE("nn solver: failed supply steps retain the last readings and expose their status")
+{
+	physics::LowVoltageSupply supply;
+	REQUIRE(supply.Circuit().AddSource(Bus::control, 100, 1));
+	REQUIRE(supply.Circuit().AddLoad(Bus::control, 9));
+	REQUIRE(supply.UpdateCircuit(0.01));
+	CHECK(supply.CircuitSettled());
+	CHECK(supply.Voltage24v() == Approx(90));
+	CHECK_FALSE(supply.UpdateCircuit(-1));
+	CHECK_FALSE(supply.CircuitSettled());
+	CHECK(supply.Voltage24v() == Approx(90));
+	REQUIRE(supply.UpdateCircuit(0.01));
+	CHECK(supply.CircuitSettled());
+}

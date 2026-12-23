@@ -1,0 +1,224 @@
+/*
+This Source Code Form is subject to the
+terms of the Mozilla Public License, v.
+2.0. If a copy of the MPL was not
+distributed with this file, You can
+obtain one at
+http://mozilla.org/MPL/2.0/.
+*/
+
+#include "physics/components/lowvoltagecircuit.h"
+#include "physics/components/batterythevenin.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace physics
+{
+namespace
+{
+using Mode = StoragePort::Mode;
+constexpr double maxStep{0.01}; // s, same as the normal vehicle physics step
+}
+
+std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddBattery(Battery battery, double const fuseAmps)
+{
+	auto const *lead{std::get_if<AuxiliaryBattery>(&battery)};
+	auto const series{lead ? lead->SectionCount() : 1};
+	StoragePort::Source source;
+	auto const describe = [series, &source](auto const &model) { return model.Describe({Mode::discharge, series}, source); };
+	if (!std::visit(describe, battery) || source.segments.size() != 1)
+		return std::nullopt;
+	auto const &segment{source.segments.front()};
+	auto const id{AddSource(Bus::battery, segment.emf, segment.resistance, fuseAmps)};
+	if (!id)
+		return std::nullopt;
+	branches[*id].pack = packs.size();
+	packs.emplace_back(std::move(battery), *id, series, StoragePort::Result{});
+	return id;
+}
+
+LowVoltageCircuit::Battery const &LowVoltageCircuit::BatteryAt(BranchId const id) const
+{
+	return packs.at(branches.at(id).pack.value()).model;
+}
+
+bool LowVoltageCircuit::preparePacks()
+{
+	for (auto &pack : packs)
+	{
+		auto const describe = [&pack](auto const &model) {
+			return model.Describe({Mode::discharge, pack.series}, pack.trial.source);
+		};
+		if (!std::visit(describe, pack.model) || pack.trial.source.segments.size() != 1)
+			return false;
+		auto const &segment{pack.trial.source.segments.front()};
+		auto &branch{branches[pack.branch]};
+		if (std::visit([](auto const &model) { return model.TripReason() == StoragePort::Trip::invalidCircuit; }, pack.model))
+			branch.region = Region::blocked;
+		branch.emf = segment.emf;
+		branch.resistance = segment.resistance;
+	}
+	return true;
+}
+
+StoragePort::Input LowVoltageCircuit::inputFor(Pack const &pack, double const duration) const
+{
+	auto const &branch{branches[pack.branch]};
+	if (!branch.enabled || branch.blown || branch.region == Region::blocked)
+		return {{}, 0, duration};
+	auto const mode{branch.current < 0 ? Mode::charging : Mode::discharge};
+	return {{mode, pack.series}, branch.current, duration};
+}
+
+bool LowVoltageCircuit::checkPacks(double &duration, bool &opened)
+{
+	// A battery is directly connected, without an imaginary series regulator. If a
+	// physical limit interrupts a pulse, resolve the rest of the interval without it.
+	auto const requested{duration};
+	for (auto &pack : packs)
+	{
+		auto const input{inputFor(pack, requested)};
+		auto const evaluate = [&pack, &input](auto const &model) {
+			return model.Evaluate(input, pack.trial);
+		};
+		if (!std::visit(evaluate, pack.model))
+			return false;
+		if (input.current == 0)
+			continue;
+		auto const limits{std::visit([&input](auto const &model) {
+			return model.CurrentLimits(input.connection, input.dt);
+		}, pack.model)};
+		auto const limit{input.current > 0 ? limits.discharge : limits.charge};
+		if (pack.trial.limitingSection && pack.trial.appliedTime > 0)
+			duration = std::min(duration, pack.trial.appliedTime);
+		else if (pack.trial.limitingSection || thevenin::AboveLimit(std::abs(input.current), limit))
+		{
+			branches[pack.branch].region = Region::blocked;
+			opened = true;
+		}
+	}
+	return true;
+}
+
+bool LowVoltageCircuit::commitPacks(double const duration)
+{
+	for (auto &pack : packs)
+	{
+		auto const input{inputFor(pack, duration)};
+		auto const stopped{pack.trial.limitingSection && pack.trial.appliedTime == duration};
+		auto const commit = [&pack, &input](auto &model) { return model.Update(input, pack.trial); };
+		if (!std::visit(commit, pack.model) || pack.trial.appliedTime < duration)
+			return false;
+		if (stopped)
+			branches[pack.branch].region = Region::blocked;
+	}
+	return true;
+}
+
+void LowVoltageCircuit::account(double const seconds)
+{
+	++balance.intervals;
+	for (auto const &branch : branches)
+	{
+		auto const energy{Reading(branch.from).voltage * branch.current * seconds};
+		if (branch.pack)
+			balance.batteryJ += energy;
+		else if (branch.kind == Kind::source)
+			balance.sourceJ += energy;
+		else if (branch.kind == Kind::link)
+			balance.wireJ += branch.current * branch.current * branch.resistance * seconds;
+		else
+			balance.loadJ += energy;
+	}
+}
+
+bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, unsigned const iterationLimit)
+{
+	for (auto const &pack : packs)
+		branches[pack.branch].region = Region::linear;
+	// Each retry opens a branch or consumes time. Never advance the stores during a network trial.
+	for (;;)
+	{
+		if (!preparePacks() || !settle(batteryOn, iterationLimit))
+			return false;
+		bool opened{};
+		auto duration{seconds};
+		if (!checkPacks(duration, opened))
+			return false;
+		if (opened)
+			continue;
+		for (auto &branch : branches)
+		{
+			if (branch.fuseAmps > 0 && thevenin::AboveLimit(std::abs(branch.current), branch.fuseAmps))
+			{
+				branch.blown = true;
+				opened = true;
+			}
+		}
+		if (opened)
+			continue;
+		if (seconds == 0)
+			return true;
+		if (!commitPacks(duration))
+			return false;
+		account(duration);
+		if (duration == seconds)
+			return true;
+		seconds -= duration;
+	}
+}
+
+bool LowVoltageCircuit::advance(bool const batteryOn, double const seconds, unsigned const iterationLimit)
+{
+	if (packs.empty() || seconds <= maxStep)
+		return advanceInterval(batteryOn, seconds, iterationLimit);
+	// Divide a long frame evenly. Avoid a trailing epsilon-sized pulse after an exact multiple.
+	auto const count{std::ceil(seconds / maxStep)};
+	if (count > std::numeric_limits<unsigned>::max())
+		return false;
+	auto const dt{seconds / count};
+	for (unsigned i = 0; i < static_cast<unsigned>(count); ++i)
+	{
+		if (!advanceInterval(batteryOn, dt, iterationLimit))
+			return false;
+	}
+	return true;
+}
+
+bool LowVoltageCircuit::run(bool const batteryOn, double const seconds, std::span<SwitchEvent const> const events,
+                            unsigned const iterationLimit)
+{
+	balance = {};
+	double elapsed{};
+	for (auto const &event : events)
+	{
+		if (!std::isfinite(event.time) || event.time < elapsed || event.time > seconds || event.branch >= branches.size())
+			return false;
+		if (event.time > elapsed && !advance(batteryOn, event.time - elapsed, iterationLimit))
+			return false;
+		branches[event.branch].enabled = event.enabled;
+		elapsed = event.time;
+	}
+	return advance(batteryOn, seconds - elapsed, iterationLimit);
+}
+
+bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::span<SwitchEvent const> const events,
+                              unsigned const iterationLimit)
+{
+	if (!std::isfinite(seconds) || seconds < 0 || iterationLimit == 0)
+		return false;
+	// Commit the entire caller step atomically, including fuses and mid-step switching.
+	auto trial{*this};
+	if (!trial.run(batteryOn, seconds, events, iterationLimit))
+		return false;
+	// Topology never changes during a solve. Keep the addresses of the registered packs stable.
+	std::ranges::move(trial.packs, packs.begin());
+	std::ranges::move(trial.branches, branches.begin());
+	readings = trial.readings;
+	balance = trial.balance;
+	return true;
+}
+} // namespace physics

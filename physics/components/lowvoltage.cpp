@@ -11,13 +11,14 @@ http://mozilla.org/MPL/2.0/.
 
 namespace physics
 {
-void LowVoltageSupply::UpdateCircuit()
+bool LowVoltageSupply::UpdateCircuit(double const seconds, std::span<LowVoltageCircuit::SwitchEvent const> const events)
 {
-	if (!HasCircuit())
-		return;
-	circuit.Update(batteryOn);
+	circuitSettled = circuit.Update(batteryOn, seconds, events);
+	if (!circuitSettled || !HasCircuit())
+		return circuitSettled;
 	batteryVoltage = circuit.Reading(LowVoltageBus::battery).voltage;
 	// These historical names refer to the control and converter circuits, irrespective of nominal voltage.
 	SetSupply(circuit.Reading(LowVoltageBus::control).voltage, circuit.Reading(LowVoltageBus::converter).voltage > 0);
+	return true;
 }
 } // namespace physics

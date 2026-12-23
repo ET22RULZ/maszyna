@@ -37,7 +37,9 @@ class LowVoltageSupply
 	[[nodiscard]] LowVoltageCircuit &Circuit() { return circuit; }
 	[[nodiscard]] LowVoltageCircuit const &Circuit() const { return circuit; }
 	[[nodiscard]] bool HasCircuit() const { return !circuit.Empty(); }
-	void UpdateCircuit();
+	// On failure the previous readings remain available. The vehicle can inspect the status after its step.
+	[[nodiscard]] bool CircuitSettled() const { return circuitSettled; }
+	bool UpdateCircuit(double seconds = 0, std::span<LowVoltageCircuit::SwitchEvent const> events = {});
 
 	// the battery of the definition (LMaxVoltage), charged
 	void SetBattery(double const Value)
@@ -126,6 +128,7 @@ class LowVoltageSupply
 
   private:
 	LowVoltageCircuit circuit;
+	bool circuitSettled{true};
 	bool batteryOn{false};
 	double batteryVoltage{0.0};
 	bool power110vAvailable{false};
