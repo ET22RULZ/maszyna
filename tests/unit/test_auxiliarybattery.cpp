@@ -12,7 +12,8 @@ using doctest::Approx;
 
 using Technology = physics::StorageTechnology;
 static_assert(std::same_as<Battery, physics::AuxiliaryBatteryFor<Technology::leadAcid>>);
-static_assert(!physics::SupportedStorage<Technology::nickelIron>); // no implicit substitution of Pb for NiFe
+static_assert(physics::SupportedStorage<Technology::nickelIron>);
+static_assert(!std::same_as<Battery, physics::AuxiliaryBatteryFor<Technology::nickelIron>>);
 
 constexpr Battery::Connection load{Mode::discharge, 1};
 constexpr Battery::Connection charger{Mode::charging, 1};

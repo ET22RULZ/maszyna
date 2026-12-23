@@ -10,6 +10,7 @@ http://mozilla.org/MPL/2.0/.
 #pragma once
 
 #include "physics/components/leadacidbattery.h"
+#include "physics/components/nickelironbattery.h"
 #include "physics/components/storageport.h"
 
 #include <concepts>

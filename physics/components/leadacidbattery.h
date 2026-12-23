@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #pragma once
 
+#include "physics/components/batterythevenin.h"
 #include "physics/components/storageport.h"
 
 #include <cstddef>
@@ -25,11 +26,7 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	StorageModel() = default;
 	explicit StorageModel(DischargeProtection const protection) : dischargeProtection{protection} {}
 
-	struct OcvPoint
-	{
-		double soc{};
-		double cellVoltage{};
-	};
+	using OcvPoint = thevenin::OcvPoint;
 
 	struct Config
 	{
@@ -106,7 +103,6 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	Snapshot state;
 	[[nodiscard]] bool hasRelay() const { return dischargeProtection == DischargeProtection::internal; }
 	[[nodiscard]] double reserveAh() const { return hasRelay() ? config.minSoc * config.capacityAh : 0.0; }
-	[[nodiscard]] double cellOcv(double soc) const;
 	[[nodiscard]] double emf(SectionState const &section) const;
 	[[nodiscard]] double stringEmf(int first, int count) const;
 	[[nodiscard]] double availableAh(Connection connection, double reserve) const;

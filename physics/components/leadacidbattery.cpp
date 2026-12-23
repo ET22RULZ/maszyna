@@ -13,30 +13,12 @@ http://mozilla.org/MPL/2.0/.
 #include <cmath>
 #include <functional>
 #include <limits>
-#include <numeric>
 
 namespace physics
 {
 namespace
 {
 using Battery = LeadAcidBattery;
-
-bool validCurve(std::vector<Battery::OcvPoint> const &curve)
-{
-	if (curve.size() < 2 || curve.front().soc != 0 || curve.back().soc != 1)
-		return false;
-	double previousSoc{-1};
-	double previousVoltage{0};
-	for (auto const &point : curve)
-	{
-		if (!std::isfinite(point.soc) || point.soc <= previousSoc || !std::isfinite(point.cellVoltage)
-		    || point.cellVoltage <= 0 || point.cellVoltage < previousVoltage)
-			return false;
-		previousSoc = point.soc;
-		previousVoltage = point.cellVoltage;
-	}
-	return true;
-}
 
 bool validRelay(Battery::Config const &c)
 {
@@ -56,25 +38,18 @@ bool validDefinition(Battery::Config const &c, bool const internalRelay)
 	return c.sectionCount > 0 && c.cellsPerSection > 0 && c.capacityAh > 0 && c.cellOhmicResistance > 0
 	    && c.cellPolarizationResistance >= 0 && c.timeConstant > 0 && c.peakCurrent > 0 && c.chargeCurrent >= 0
 	    && c.chargeEfficiency > 0 && c.chargeEfficiency <= 1 && c.minCellVoltage >= 0 && c.minCellVoltage < c.maxCellVoltage
-	    && c.maxSoc > 0 && c.maxSoc <= 1 && validCurve(c.ocv) && (!internalRelay || validRelay(c));
+	    && c.maxSoc > 0 && c.maxSoc <= 1 && thevenin::ValidCurve(c.ocv) && (!internalRelay || validRelay(c));
 }
 
 double polarization(Battery::Config const &config, double const previous, double const current, double const dt)
 {
 	auto const target{current * config.cellPolarizationResistance * config.cellsPerSection};
-	return std::lerp(previous, target, -std::expm1(-dt / config.timeConstant));
+	return thevenin::Polarization(previous, target, dt, config.timeConstant);
 }
 
 double chargeRate(Battery::Config const &config, double const current)
 {
 	return -current * (current < 0 ? config.chargeEfficiency : 1.0) / 3600.0;
-}
-
-// Currents reconstructed from the difference between two near-equal voltages can exceed
-// an exact relay setting by a few ulps. A zero setting still disables charging altogether.
-bool aboveLimit(double const current, double const limit)
-{
-	return current > limit && current - limit > 1e-10 * limit;
 }
 
 void advance(Battery::Config const &config, Battery::SectionState &section, double const current, double const dt,
@@ -89,25 +64,7 @@ void advance(Battery::Config const &config, Battery::SectionState &section, doub
 		section.chargeAh = 0;
 	else
 		section.chargeAh = std::clamp(section.chargeAh + rate * dt, 0.0, config.capacityAh);
-	section.overloadTime = internalRelay && aboveLimit(current, config.continuousCurrent) ? section.overloadTime + dt : 0;
-}
-
-// Largest safe current or duration on a monotone interval.
-template <class Predicate>
-double safeBound(double high, Predicate const &safe)
-{
-	if (safe(high))
-		return high;
-	double low{0};
-	for (int i = 0; i < 48; ++i)
-	{
-		auto const mid{std::midpoint(low, high)};
-		if (safe(mid))
-			low = mid;
-		else
-			high = mid;
-	}
-	return low;
+	section.overloadTime = internalRelay && thevenin::AboveLimit(current, config.continuousCurrent) ? section.overloadTime + dt : 0;
 }
 
 // All strings have the same number of cells and the same ohmic resistance. As bus voltage falls,
@@ -134,13 +91,6 @@ void combineStrings(Battery::Source &source, double const resistance)
 	segments.resize(written);
 }
 
-bool validPoint(Battery::Point const &point)
-{
-	return std::isfinite(point.voltage) && std::isfinite(point.current)
-	    && std::ranges::all_of(point.sections, [](auto const &reading) {
-		       return std::isfinite(reading.current) && std::isfinite(reading.terminalVoltage) && std::isfinite(reading.openCircuitVoltage);
-	       });
-}
 } // namespace
 
 bool LeadAcidBattery::Initialize(double const initialSoc)
@@ -182,21 +132,9 @@ int LeadAcidBattery::ParallelStrings(Connection const connection) const
 	return SectionCount() / connection.sectionsInSeries;
 }
 
-double LeadAcidBattery::cellOcv(double const soc) const
-{
-	auto const &curve{config.ocv};
-	auto const upper{std::ranges::lower_bound(curve, soc, {}, &OcvPoint::soc)};
-	if (upper == curve.begin())
-		return upper->cellVoltage;
-	if (upper == curve.end())
-		return curve.back().cellVoltage;
-	auto const &lower{*(upper - 1)};
-	return std::lerp(lower.cellVoltage, upper->cellVoltage, (soc - lower.soc) / (upper->soc - lower.soc));
-}
-
 double LeadAcidBattery::emf(SectionState const &section) const
 {
-	return config.cellsPerSection * cellOcv(section.chargeAh / config.capacityAh) - section.polarizationVoltage;
+	return config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / config.capacityAh) - section.polarizationVoltage;
 }
 
 double LeadAcidBattery::stringEmf(int const first, int const count) const
@@ -282,7 +220,7 @@ void LeadAcidBattery::readIdle(Connection const connection, Point &point) const
 	for (std::size_t i = 0; i < state.sections.size(); ++i)
 	{
 		auto const &section{state.sections[i]};
-		auto const open{config.cellsPerSection * cellOcv(section.chargeAh / config.capacityAh)};
+		auto const open{config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / config.capacityAh)};
 		point.sections[i] = {open, open - section.polarizationVoltage, 0};
 		voltage += point.sections[i].terminalVoltage;
 		++inString;
@@ -332,7 +270,7 @@ bool LeadAcidBattery::resolvePoint(Input const &input, Result &result) const
 			reading.terminalVoltage -= current * resistance;
 		}
 	}
-	return validPoint(point) && std::abs(total - input.current) <= 1e-8 * std::max(1.0, std::abs(input.current));
+	return thevenin::ValidPoint(point) && std::abs(total - input.current) <= 1e-8 * std::max(1.0, std::abs(input.current));
 }
 
 // At constant current, charge and polarization each vary monotonically during a step. Taking the
@@ -342,7 +280,7 @@ double LeadAcidBattery::voltageMargin(SectionState const &section, double const 
 	auto const soc{(section.chargeAh + chargeRate(config, current) * dt) / config.capacityAh};
 	auto const end{polarization(config, section.polarizationVoltage, current, dt)};
 	auto const worst{charging ? std::min(section.polarizationVoltage, end) : std::max(section.polarizationVoltage, end)};
-	auto const volts{cellOcv(soc) - current * config.cellOhmicResistance - worst / config.cellsPerSection};
+	auto const volts{thevenin::CellOcv(config.ocv, soc) - current * config.cellOhmicResistance - worst / config.cellsPerSection};
 	return charging ? config.maxCellVoltage - volts : volts - config.minCellVoltage;
 }
 
@@ -358,7 +296,7 @@ double LeadAcidBattery::sectionLimit(SectionState const &section, double const d
 		limit = config.chargeCurrent;
 	if (dt > 0)
 		limit = std::min(limit, room * 3600.0 / dt / (charging ? config.chargeEfficiency : 1.0));
-	return safeBound(limit, [this, &section, dt, charging](double value) {
+	return thevenin::SafeBound(limit, [this, &section, dt, charging](double value) {
 		return voltageMargin(section, charging ? -value : value, dt, charging) >= 0;
 	});
 }
@@ -415,7 +353,7 @@ void LeadAcidBattery::checkSection(std::size_t const index, Result &result) cons
 		result.chargeStopped = charging;
 		result.limitingSection = index;
 	};
-	if (aboveLimit(current, config.peakCurrent) || aboveLimit(-current, config.chargeCurrent))
+	if (thevenin::AboveLimit(current, config.peakCurrent) || thevenin::AboveLimit(-current, config.chargeCurrent))
 	{
 		stop(0, Trip::overcurrent);
 		return;
@@ -426,8 +364,8 @@ void LeadAcidBattery::checkSection(std::size_t const index, Result &result) cons
 		return voltageMargin(section, current, time, charging) >= 0;
 	};
 	if (!safe(result.appliedTime))
-		stop(safeBound(result.appliedTime, safe), Trip::lowVoltage);
-	if (hasRelay() && aboveLimit(current, config.continuousCurrent))
+		stop(thevenin::SafeBound(result.appliedTime, safe), Trip::lowVoltage);
+	if (hasRelay() && thevenin::AboveLimit(current, config.continuousCurrent))
 	{
 		// Repeated 10 ms steps can end a few ulps short of the relay setting.
 		auto const remaining{std::max(0.0, config.overloadDelay - section.overloadTime)};
@@ -517,7 +455,7 @@ bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 		return false;
 	if (count == 0 || snapshot.sections.size() != count || snapshot.lastPoint.sections.size() != count
 	    || (snapshot.limitingSection && (*snapshot.limitingSection >= count || snapshot.trip == Trip::none || snapshot.trip == Trip::invalidCircuit))
-	    || !validPoint(snapshot.lastPoint) || !std::isfinite(snapshot.deliveredKwh) || snapshot.deliveredKwh < 0
+	    || !thevenin::ValidPoint(snapshot.lastPoint) || !std::isfinite(snapshot.deliveredKwh) || snapshot.deliveredKwh < 0
 	    || !std::isfinite(snapshot.receivedKwh) || snapshot.receivedKwh < 0)
 		return false;
 	for (auto const &section : snapshot.sections)
