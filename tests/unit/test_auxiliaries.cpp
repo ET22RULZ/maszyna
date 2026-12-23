@@ -109,3 +109,35 @@ TEST_CASE("auxiliaries: the pantographs on their own tank, leaking until the pre
 	CHECK(eu07.pantographAir.IsPressureSwitchPrimed());
 	scenario.check();
 }
+
+TEST_CASE("auxiliaries: a wired EU07 uses measured bus voltages throughout the vehicle step")
+{
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &supply{engine->lowVoltage};
+	auto &circuit{supply.Circuit()};
+	CHECK_FALSE(supply.HasCircuit());
+	auto const battery{circuit.AddSource(Bus::battery, 100, 0.1)};
+	REQUIRE(battery.has_value());
+	REQUIRE(circuit.Connect(Bus::battery, Bus::control, 0.1).has_value());
+	REQUIRE(circuit.AddLoad(Bus::control, 9.8).has_value());
+	engine->BatterySwitch(true, range_t::local);
+	engine.run(0.1);
+	CHECK(supply.BatteryVoltage() == doctest::Approx(99));
+	CHECK(supply.Voltage24v() == doctest::Approx(98));
+	CHECK(supply.Is24vAvailable());
+	CHECK_FALSE(supply.Is110vAvailable());
+
+	engine->BatterySwitch(false, range_t::local);
+	engine.run(0.1);
+	CHECK(supply.BatteryVoltage() == doctest::Approx(100));
+	CHECK_FALSE(supply.IsAvailable());
+	CHECK(supply.Voltage24v() == 0);
+
+	REQUIRE(circuit.AddSource(Bus::converter, 110, 0.1).has_value());
+	REQUIRE(circuit.Connect(Bus::converter, Bus::control, 0.1).has_value());
+	engine.run(0.1);
+	CHECK(supply.Voltage24v() == doctest::Approx(107.8));
+	CHECK(supply.Is110vAvailable());
+	CHECK(circuit.Current(*battery) == 0);
+}

@@ -1040,6 +1040,8 @@ set(CORE_SOURCES
 "physics/components/snapshot.cpp"
 "physics/components/setup.cpp"
 "physics/components/traction.cpp"
+"physics/components/lowvoltage.cpp"
+"physics/components/lowvoltagecircuit.cpp"
 "physics/components/batterycondition.cpp"
 "physics/components/leadacidbattery.cpp"
 "physics/components/nickelironbattery.cpp"

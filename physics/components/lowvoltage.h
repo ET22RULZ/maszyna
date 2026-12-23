@@ -12,6 +12,7 @@ http://mozilla.org/MPL/2.0/.
 
 #pragma once
 
+#include "physics/components/lowvoltagecircuit.h"
 #include "physics/vehicletypes.h"
 
 namespace physics
@@ -31,6 +32,12 @@ class LowVoltageSupply
 		float batteryButtonHoldTime{1.f}; // how long it has to be held [s]
 	};
 	Config config;
+
+	// Registering the first branch selects the local bus model for this vehicle.
+	[[nodiscard]] LowVoltageCircuit &Circuit() { return circuit; }
+	[[nodiscard]] LowVoltageCircuit const &Circuit() const { return circuit; }
+	[[nodiscard]] bool HasCircuit() const { return !circuit.Empty(); }
+	void UpdateCircuit();
 
 	// the battery of the definition (LMaxVoltage), charged
 	void SetBattery(double const Value)
@@ -118,6 +125,7 @@ class LowVoltageSupply
 	}
 
   private:
+	LowVoltageCircuit circuit;
 	bool batteryOn{false};
 	double batteryVoltage{0.0};
 	bool power110vAvailable{false};

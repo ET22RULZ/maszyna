@@ -100,6 +100,11 @@ void physics::Vehicle::PantPressureSwitchTrip()
 
 void physics::Vehicle::UpdateBatteryVoltage(double dt)
 { // przeliczenie obciążenia baterii
+	if (lowVoltage.HasCircuit())
+	{
+		lowVoltage.UpdateCircuit();
+		return;
+	}
 	using enum TEngineType;
 	if (lowVoltage.BatteryVoltage() > 0 && EngineType != DieselEngine && EngineType != WheelsDriven && lowVoltage.config.nominalBatteryVoltage > 0)
 	{
@@ -450,7 +455,9 @@ double physics::Vehicle::LocalPowerVoltage(Coupling const kind)
 
 	case Coupling::power110v:
 	{
-		if (converter.IsRunning())
+		if (lowVoltage.HasCircuit())
+			localvoltage = lowVoltage.Circuit().Reading(LowVoltageBus::converter).voltage;
+		else if (converter.IsRunning())
 		{
 			localvoltage = lowVoltage.config.nominalBatteryVoltage;
 		}
@@ -461,7 +468,9 @@ double physics::Vehicle::LocalPowerVoltage(Coupling const kind)
 
 	case Coupling::power24v:
 	{
-		if (lowVoltage.IsBatteryOn())
+		if (lowVoltage.HasCircuit())
+			localvoltage = lowVoltage.Voltage24v();
+		else if (lowVoltage.IsBatteryOn())
 		{
 			localvoltage = lowVoltage.BatteryVoltage();
 		}
