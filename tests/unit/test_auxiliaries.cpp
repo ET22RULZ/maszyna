@@ -492,7 +492,36 @@ TEST_CASE("auxiliaries: LV radio modes, heater, ETCS, vigilance and door drive s
 	CHECK_FALSE(supply.IsAvailable());
 }
 
-TEST_CASE("auxiliaries: LV electric wipers and recorder use their own motors, pneumatic wipers draw nothing")
+TEST_CASE("auxiliaries: LV powers only the Hasler backlight through the instrument switch")
+{
+	using Device = physics::LowVoltageSupply::Device;
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e")};
+	auto &supply{engine->lowVoltage};
+	auto &net{supply.Circuit()};
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const lamp{net.AddBulb(Bus::control, {100, 5, 0.1, 0.05}).value()};
+	REQUIRE(supply.Wire(Device::hasler, lamp));
+	engine->CabActive = 1;
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Reading(Bus::control).loadCurrent == 0);
+	supply.SwitchInstruments(true);
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Current(lamp) == doctest::Approx(0.05).epsilon(0.001));
+	CHECK(supply.Level(Device::hasler, 0) > 0.99);
+	REQUIRE(net.SetEnabled(source, false));
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Current(lamp) == 0);
+	CHECK(supply.Level(Device::hasler, 1) < 1e-6);
+	REQUIRE(net.SetEnabled(source, true));
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Current(lamp) > 0);
+	supply.SwitchInstruments(false);
+	engine->UpdateBatteryVoltage(1);
+	CHECK(net.Reading(Bus::control).loadCurrent == 0);
+}
+
+TEST_CASE("auxiliaries: LV electric wipers draw motor current, pneumatic wipers draw nothing")
 {
 	using Supply = physics::LowVoltageSupply;
 	using Device = Supply::Device;
@@ -502,9 +531,8 @@ TEST_CASE("auxiliaries: LV electric wipers and recorder use their own motors, pn
 	auto &net{supply.Circuit()};
 	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
 	auto const motor{net.AddMotor(Bus::control, {100, 5, 0.5, 0.004, 0.5}).value()};
-	auto const recorder{net.AddMotor(Bus::control, {100, 10, 0.5, 0.002, 0.25}).value()};
+	CHECK_FALSE(supply.Wire(Device::hasler, motor));
 	REQUIRE(supply.Wire(Device::wipers, motor));
-	REQUIRE(supply.Wire(Device::hasler, recorder));
 	engine->CabActive = 1;
 	auto &wipers{engine->wipers};
 	wipers.Fit(1);
@@ -517,7 +545,6 @@ TEST_CASE("auxiliaries: LV electric wipers and recorder use their own motors, pn
 	REQUIRE(wipers.StepSelector(1));
 	engine->UpdateBatteryVoltage(1);
 	CHECK(net.Current(motor) > 0);
-	CHECK(net.Current(recorder) > 0);
 	wipers.Update(engine->WiperSupplyNow(), 0.1);
 	auto const initial{wipers.Position(0)};
 	CHECK(initial > 0.09);

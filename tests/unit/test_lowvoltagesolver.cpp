@@ -1046,26 +1046,26 @@ TEST_CASE("LV equipment: two drives start together, slow down under sag and cann
 {
 	Circuit net;
 	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
-	auto const hasler{net.AddMotor(Bus::control, {100, 10, 0.5, 0.002, 0.25}).value()};
+	auto const secondDrive{net.AddMotor(Bus::control, {100, 10, 0.5, 0.002, 0.25}).value()};
 	auto const wiper{net.AddMotor(Bus::control, {100, 5, 0.5, 0.004, 0.5}).value()};
 	REQUIRE(net.Update(true, 0.01));
 	CHECK(net.Current(source) > 25);
 	REQUIRE(net.Update(true, 2));
-	CHECK(net.Output(hasler) == Approx(1).epsilon(0.002));
+	CHECK(net.Output(secondDrive) == Approx(1).epsilon(0.002));
 	CHECK(net.Output(wiper) == Approx(1).epsilon(0.002));
 	CHECK(net.Current(source) == Approx(1.5));
 	REQUIRE(net.SetSource(source, 50, 0.1));
 	REQUIRE(net.Update(true, 2));
-	CHECK(net.Output(hasler) < 0.5);
+	CHECK(net.Output(secondDrive) < 0.5);
 	CHECK(net.Output(wiper) > 0.45);
 	REQUIRE(net.SetEnabled(source, false));
 	REQUIRE(net.Update(true, 0.1));
-	CHECK(net.Current(hasler) == 0);
+	CHECK(net.Current(secondDrive) == 0);
 	CHECK(net.Current(wiper) == 0);
 	CHECK(net.Output(wiper) > 0);
 	CHECK(net.Reading(Bus::control).voltage == 0);
 	REQUIRE(net.Update(true, 1));
-	CHECK(net.Output(hasler) == 0);
+	CHECK(net.Output(secondDrive) == 0);
 	CHECK(net.Output(wiper) == 0);
 }
 

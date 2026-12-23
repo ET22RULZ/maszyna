@@ -560,12 +560,15 @@ in A. The solver advances temperature and speed only on accepted intervals.
 | `compartment`, `cab`, `instruments` | Bulb or regulated lamp. Cab channels 0, 1 and 2 correspond to the machinery space and cabs A and B. Local switches follow the cab controls. |
 | `shpLamp`, `vigilanceLamp` | Bulb or regulated indicator driven by its warning request. The cab retains its flash timing. |
 | `windowHeat` | Resistive load controlled by `SwitchWindowHeat` in C++. |
-| `hasler` | Motor supplied with an active cab. Speed affects recorder ticking. Wheel speed still drives the speed indication. |
+| `hasler` | Hasler backlight only. Wire a bulb or regulated lamp switched with the instruments. Exclude its wattage from the aggregate instrument load. Speed indication and ticking follow wheel motion even without LV power. |
 | `wipers` | One equivalent DC drive for electric arms, including the park return and interval pauses. Pneumatic arms do not load this branch. |
 | `radioIdle`, `radioReceive`, `radioTransmit` | Base consumption with the radio and its fuse on, plus separate incremental receive or transmit loads. The cab uses audible radio messages and call or radio-stop buttons. Tests can use `SetRadioMode`. |
 | `security`, `securityAlarm` | Combined SHP and vigilance standby load for the active cab, plus alarm or brake actuation. |
 | `etcs` | Regulated power on an ETCS-equipped vehicle. |
 | `doors` | One aggregate load while a powered door or retractable step moves. |
+
+The cab uses one shared instrument light model. It follows the instrument
+branch when wired, otherwise the Hasler lamp if that is the only one wired.
 
 Radio, safety and door loads measure demand without overriding the
 existing control and protection systems. Cab and compartment levels and

@@ -133,7 +133,6 @@ void switchEquipment(physics::Vehicle &vehicle)
 		case shpLamp:
 			on = safety.is_cabsignal_blinking();
 			break;
-		case hasler:
 		case security:
 			on = vehicle.CabActive != 0;
 			break;
@@ -162,6 +161,7 @@ void switchEquipment(physics::Vehicle &vehicle)
 			break;
 		case cab:
 		case instruments:
+		case hasler:
 		case windowHeat:
 			continue; // local switches
 		}

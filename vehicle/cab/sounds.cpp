@@ -326,15 +326,14 @@ void TTrain::update_sounds(double const Deltatime)
 
 	if (dsbHasler)
 	{
-		auto const speed{occupied->lowVoltage.Level(physics::LowVoltageSupply::Device::hasler, 1)};
-		if (fTachoCount >= 3.f && speed > 0.01)
+		if (fTachoCount >= 3.f)
 		{
 			auto const soundfrequency{(true == dsbHasler->is_combined() ? fTachoVelocity * 0.01 : dsbHasler->m_frequencyoffset + dsbHasler->m_frequencyfactor)};
-			dsbHasler->pitch(static_cast<float>(soundfrequency * speed));
+			dsbHasler->pitch(static_cast<float>(soundfrequency));
 			dsbHasler->gain(dsbHasler->m_amplitudeoffset + dsbHasler->m_amplitudefactor);
 			dsbHasler->play(sound_flags::exclusive | sound_flags::looping);
 		}
-		else if (fTachoCount < 1.f || speed <= 0.01)
+		else if (fTachoCount < 1.f)
 		{
 			dsbHasler->stop();
 		}

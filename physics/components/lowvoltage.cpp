@@ -37,12 +37,12 @@ bool matchesLoad(LowVoltageSupply::Device const device, LowVoltageCircuit::LoadT
 	}
 	case cab:
 	case instruments:
+	case hasler:
 	case compartment:
 	case vigilanceLamp:
 	case shpLamp:
 		return channel >= 0 && channel < 3 && (type == Type::bulb || type == Type::regulated);
 	case wipers:
-	case hasler:
 		return type == Type::motor;
 	case windowHeat:
 		return type == Type::resistor;
@@ -95,6 +95,7 @@ void LowVoltageSupply::SwitchCabLight(int const cab, bool const enabled)
 void LowVoltageSupply::SwitchInstruments(bool const enabled)
 {
 	command(Device::instruments, enabled);
+	command(Device::hasler, enabled); // Only the backlight draws power from the instrument circuit.
 }
 
 void LowVoltageSupply::SwitchWindowHeat(bool const enabled)

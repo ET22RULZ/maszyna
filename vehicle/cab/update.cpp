@@ -1581,9 +1581,13 @@ void TTrain::updateHeatingAndInstrumentLights()
 	// lights
 	auto const lightpower{instrumentLightPower(*this)};
 	InstrumentLightActive = instrumentLightActive(*this);
-	occupied->lowVoltage.SwitchInstruments(InstrumentLightActive && lightpower);
-	btInstrumentLight.Turn(occupied->lowVoltage.Level(physics::LowVoltageSupply::Device::instruments,
-	                                                InstrumentLightActive && lightpower ? 1.0 : 0.0) > 0.01);
+	using Device = physics::LowVoltageSupply::Device;
+	auto &supply{occupied->lowVoltage};
+	auto const enabled{InstrumentLightActive && lightpower};
+	supply.SwitchInstruments(enabled);
+	// The cab has one instrument light model, sometimes only the Hasler backlight.
+	auto const backlight{supply.Level(Device::hasler, enabled ? 1.0 : 0.0)};
+	btInstrumentLight.Turn(supply.Level(Device::instruments, backlight) > 0.01);
 	btDashboardLight.Turn(DashboardLightActive && lightpower);
 	btTimetableLight.Turn(TimetableLightActive && lightpower);
 }
