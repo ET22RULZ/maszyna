@@ -191,7 +191,12 @@ void LowVoltageCircuit::account(double const seconds)
 		else if (branch.kind == Kind::source)
 			balance.sourceJ += energy;
 		else if (branch.kind == Kind::link)
+		{
 			balance.wireJ += branch.current * branch.current * branch.resistance * seconds;
+			auto const drop{Reading(branch.from).voltage - Reading(branch.to).voltage};
+			auto const loss{branch.region == Region::limited ? drop - branch.current * branch.resistance : branch.emf};
+			balance.chargerJ += loss * branch.current * seconds;
+		}
 		else
 			balance.loadJ += energy;
 	}
@@ -201,6 +206,11 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 {
 	for (auto const &pack : packs)
 		branches[pack.branch].region = Region::linear;
+	// Sample the isolated generator before applying the BAC winding load.
+	// Recheck pickup while the armature is still travelling.
+	if (charger && charger->state.bac && !ContactorAt(*charger->state.bac).Closed())
+		branches[*charger->state.bac].enabled = false;
+
 	trialSeconds = prepareContacts(seconds);
 	// Each retry opens a branch or consumes time. Never advance the stores during a network trial.
 	for (;;)
@@ -211,6 +221,8 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 		// All windings see the same pre-switch network. Resolve a shortened step
 		// because the mean winding current depends on the interval length.
 		auto duration{trialSeconds};
+		if (prepareRelay(duration))
+			continue;
 		for (auto const &coil : windings)
 			duration = std::min(duration, evaluate(coil, trialSeconds).duration);
 		if (duration < trialSeconds)
@@ -247,6 +259,7 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 				return false;
 			coil.switchIn = coil.switchIn > duration + 1e-12 ? coil.switchIn - duration : 0;
 		}
+		advanceRelay(duration);
 		if (InTransition())
 			switchingElapsed += duration;
 		account(duration);
@@ -307,6 +320,7 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 	// Topology never changes during a solve. Keep the addresses of the registered packs stable.
 	std::ranges::move(trial.windings, windings.begin());
 	rotary = trial.rotary;
+	charger = trial.charger;
 	applied = trial.applied;
 	switching = trial.switching;
 	interlock = std::move(trial.interlock);

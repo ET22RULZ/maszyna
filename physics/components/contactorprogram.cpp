@@ -63,7 +63,7 @@ bool LowVoltageCircuit::SetProgram(Program definition)
 	};
 	auto const valid = [this](Coils const &ids) {
 		return std::ranges::all_of(ids, [this, &ids](BranchId id) {
-			return isCoil(id) && std::ranges::count(ids, id) == 1;
+			return isCoil(id) && (!charger || charger->state.bac != id) && std::ranges::count(ids, id) == 1;
 		});
 	};
 	auto const validPhase = [&valid](Phase const &phase) {

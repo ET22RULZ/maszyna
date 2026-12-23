@@ -132,7 +132,7 @@ Individual devices can later implement their own dropout and restart logic.
    `CircuitSettled()` exposes the result of the last supply update.
 5. `LastBalance()` reports energy for the most recent accepted call in
    joules. Signed external terminal energy plus signed battery terminal
-   energy equals load energy plus wire loss within numerical tolerance.
+   energy equals load energy plus wire and charger losses within numerical tolerance.
    This balance samples bus voltage at each interval start. The NiFe
    battery's own kWh counter integrates the evolving polarization and OCV
    over that interval, so the two measures converge as the step shrinks.
@@ -326,9 +326,8 @@ field is cleared so a numerical tail cannot keep the bus live.
 `SetEnabled(*generator, false)` opens only the output. A tripped output fuse
 also leaves the shaft free to turn. Reverse current is blocked by default.
 With `allowReverse = true` a connected battery can drive the generator as
-a motor. The circuit designer must provide the isolating contact and
-appropriate protection. Automatic charge and reverse-current relays belong
-to the charging circuit.
+a motor. Use the charging circuit below to provide the isolating contact
+and reverse-current protection.
 
 ### Measurements and energy
 
@@ -348,6 +347,81 @@ already included in `sourceJ`. The two sides of the balance satisfy
 `Rotary()->TakeSnapshot()` and `RestoreRotary()` preserve shaft speed and
 field for a circuit with the same configuration. A rejected network step
 leaves motion, excitation and energy counters unchanged.
+
+## Battery charger and reverse-current protection
+
+`AddCharger` installs the feeder from the selected converter to control and
+a fused cable from control to the battery. Use it once on a fresh circuit.
+Separate direct links across those buses would bypass the protection.
+The main battery switch breaks the cable. Equipment on control can still
+run from a converter or a plugged-in external supply.
+
+The example uses the EU06/EU07 design thresholds of 103 V and 12 A and
+a 60 A fuse rating. The generator model, resistances, winding parameters,
+15 ms relay delay and optional 20 A regulator are synthetic test values.
+The delay and charge cap default to zero. Set the cap within the pack's
+charge acceptance range when fitting a regulator.
+
+```cpp
+using Circuit = physics::LowVoltageCircuit;
+auto &net = supply.Circuit();
+auto const battery = net.AddBattery(std::move(pack));
+auto const generator = net.AddRotaryConverter(
+    {1.2, 0.03, 18, 60, 0.95, 0.09, 110, 80, 0.25, 3, true});
+Circuit::ChargerConfig config;
+config.feederOhms = 0.1;
+config.cableOhms = 0.1;
+config.tripDelay = 0.015;
+config.chargeAmps = 20;
+config.bac = {110, 110, 2.2, 0.7, 0.2, 0.05, 0.03, 110, 0.001, "BAC"};
+if (!battery || !generator || !net.AddCharger(*generator, config))
+    return false;
+supply.SwitchBattery(true);
+if (!net.SetRotarySupply(3000) || !supply.UpdateCircuit(4))
+    return false;
+```
+
+Choose one value for `config.isolation`.
+
+- `reverseCurrentRelay` (default) requires a reversible generator.
+  Above `pickupVolts` on the isolated converter bus the BAC winding
+  starts drawing current. Pickup requires both the current threshold and
+  the mechanical closing time. The closed pole stays connected during
+  rundown. BR measures current into the selected generator. A continuous
+  reverse current above `reverseAmps` for `tripDelay` seconds removes
+  winding power. Current can still flow until the magnetic field decays
+  and BAC opens. The isolated bus must return to or below pickup voltage
+  or lose its source before another pickup. `SetReverseRelayFailed(true)`
+  suppresses BR operation. The winding and fuse continue to operate.
+- `diode` requires a positive `diodeDrop` in volts. Forward current is
+  `max(0, (Uconverter - Ucontrol - diodeDrop) / feederOhms)`.
+- `electronic` combines ideal reverse blocking with a required positive
+  `chargeAmps` setting. Both one-way options omit the BAC winding.
+
+A positive `chargeAmps` caps only current flowing **into** the battery
+cable. Loads can use the rest of the generator rating. The cable can
+supply loads above the charging limit during discharge. The model
+dissipates surplus voltage in a series regulator. It records that loss
+and diode loss in `chargerJ`. Contact and cable losses remain in `wireJ`.
+The two battery fuses carry the same series current in this common-return
+model. A single instantaneous 60 A cutout represents both poles. The model
+does not identify the failed pole or integrate fuse heating.
+
+`SelectConverter(id)` selects exactly one output on the converter bus.
+With BAC closed, disable the old output with `SetEnabled`, advance the
+circuit until BAC opens, then select the replacement. One source can
+be a rotary machine. Additional outputs use static source equivalents.
+An external charger from `AddExternalCharger(volts, ohms, amps)` starts
+unplugged. Enable its branch with `SetEnabled` to feed control directly
+through a current-limited, reverse-blocking output.
+
+`Charging()` exposes the selected converter, feeder, cable and optional
+BAC winding indices, BR fault, trip and elapsed time. Positive feeder
+current supplies control. Positive cable current charges the battery,
+opposite to the pack's positive discharge convention. The debug panel
+shows generator and cable currents, fuse, BR and actual BAC state.
+The [charging tests](../tests/unit/test_lowvoltagesolver.cpp) exercise
+rundown, restart, fault injection, external supply and switching.
 
 ## Integration boundary
 

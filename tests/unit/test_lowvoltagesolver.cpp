@@ -485,3 +485,288 @@ TEST_CASE("nn solver: a current-limited rotary converter shares the load with a 
 	REQUIRE(net.Update(true, 2));
 	CHECK(net.Current(generator) == 0);
 }
+
+namespace
+{
+Circuit::ChargerConfig chargerConfig()
+{
+	Circuit::ChargerConfig config;
+	config.feederOhms = 0.1;
+	config.cableOhms = 0.1;
+	config.chargeAmps = 20;
+	config.tripDelay = 0.015;
+	config.bac = {110, 110, 2.2, 0.7, 0.2, 0.05, 0.03, 110, 0.001, "BAC"};
+	return config;
+}
+
+void checkChargerBalance(Circuit const &net)
+{
+	auto const &b{net.LastBalance()};
+	CHECK(b.sourceJ + b.batteryJ == Approx(b.loadJ + b.wireJ + b.chargerJ).epsilon(1e-8).scale(1));
+	CHECK(b.maxResidual <= 1e-8);
+}
+} // namespace
+
+TEST_CASE("charging circuit: BAC pickup, uninterrupted BR delay, magnetic decay and rearming")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	auto const generator{net.AddSource(Bus::converter, 103, 0.1).value()};
+	REQUIRE(net.AddCharger(generator, chargerConfig()));
+	auto const &state{*net.Charging()};
+	auto const bac{*state.bac};
+	REQUIRE(net.Update(true, 0.2));
+	CHECK_FALSE(net.Commanded(bac));
+	CHECK(net.Current(pack) == 0);
+	REQUIRE(net.SetSource(generator, 110, 0.1));
+	REQUIRE(net.Update(true, 0.04));
+	CHECK(net.Commanded(bac));
+	CHECK_FALSE(net.ContactorAt(bac).Closed());
+	CHECK(net.Current(pack) == 0);
+	REQUIRE(net.Update(true, 0.2));
+	CHECK(net.ContactorAt(bac).Closed());
+	CHECK(net.Current(pack) == Approx(-20));
+	checkChargerBalance(net);
+
+	REQUIRE(net.SetSource(generator, 94, 0.1));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(generator) < -12);
+	CHECK(state.reverseSeconds == Approx(0.01));
+	REQUIRE(net.SetSource(generator, 99, 0.1));
+	REQUIRE(net.Update(true, 0.02));
+	CHECK(net.Current(generator) < 0);
+	CHECK(state.reverseSeconds == 0);
+	CHECK(net.Commanded(bac));
+	REQUIRE(net.SetSource(generator, 94, 0.1));
+	REQUIRE(net.Update(true, 0.014));
+	CHECK_FALSE(state.tripped);
+	REQUIRE(net.Update(true, 0.001));
+	CHECK(state.tripped);
+	CHECK_FALSE(net.Commanded(bac));
+	CHECK(net.ContactorAt(bac).Closed());
+	CHECK(net.Current(pack) > 12);
+	REQUIRE(net.Update(true, 0.1));
+	CHECK_FALSE(net.ContactorAt(bac).Closed());
+	CHECK(net.Current(generator) == 0);
+	CHECK(net.Current(pack) == 0);
+	REQUIRE(net.SetSource(generator, 110, 0.1));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK(net.Current(pack) < 0);
+}
+
+TEST_CASE("charging circuit: BR observes the generator and a failed BR leaves the backfeed path intact")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	auto const generator{net.AddSource(Bus::converter, 110, 0.1).value()};
+	REQUIRE(net.AddCharger(generator, chargerConfig()));
+	REQUIRE(net.Update(true, 0.2));
+	auto const load{net.AddCurrentLoad(Bus::control, 55, 60).value()};
+	REQUIRE(net.SetSource(generator, 100, 0.1));
+	REQUIRE(net.Update(true, 0.3));
+	CHECK(net.Current(pack) > 12);
+	CHECK(net.Current(generator) > 0);
+	CHECK(net.ContactorAt(*net.Charging()->bac).Closed());
+	REQUIRE(net.SetEnabled(load, false));
+	REQUIRE(net.SetReverseRelayFailed(true));
+	REQUIRE(net.SetSource(generator, 90, 0.1));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(generator) < -12);
+	CHECK(net.Current(pack) > 12);
+	CHECK_FALSE(net.Charging()->tripped);
+	checkChargerBalance(net);
+	REQUIRE(net.SetReverseRelayFailed(false));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK(net.Current(generator) == 0);
+}
+
+TEST_CASE("charging circuit: diode voltage drop, zero crossing and no reverse supply")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	auto const generator{net.AddSource(Bus::converter, 105, 0.1).value()};
+	auto config{chargerConfig()};
+	config.isolation = Circuit::Isolation::diode;
+	config.diodeDrop = 0.8;
+	config.chargeAmps = 0;
+	REQUIRE(net.AddCharger(generator, config));
+	CHECK(net.CoilCount() == 0);
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(pack) == Approx(-10.5));
+	CHECK(net.LastBalance().chargerJ == Approx(8.4));
+	checkChargerBalance(net);
+	for (double const volts : {100.8, 99.0, 0.0})
+	{
+		REQUIRE(net.SetSource(generator, volts, 0.1));
+		REQUIRE(net.Update(true, 0.1));
+		CHECK(net.Current(generator) == 0);
+		CHECK(net.Current(pack) == 0);
+	}
+	REQUIRE(net.Update(false, 0.1));
+	CHECK(net.Reading(Bus::control).voltage == 0);
+}
+
+TEST_CASE("charging circuit: electronic charge ceiling is independent of converter and load current")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead(0.01)).value()};
+	auto const generator{net.AddSource(Bus::converter, 115, 0.05).value()};
+	REQUIRE(net.LimitSource(generator, 80));
+	auto config{chargerConfig()};
+	config.isolation = Circuit::Isolation::electronic;
+	REQUIRE(net.AddCharger(generator, config));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 30, 50));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(generator) == Approx(50));
+	CHECK(net.Current(pack) == Approx(-20));
+	CHECK(std::get<Lead>(net.BatteryAt(pack)).StateOfCharge() > 0.01);
+	CHECK(net.LastBalance().chargerJ > 0);
+	checkChargerBalance(net);
+	REQUIRE(net.LimitSource(generator, 35));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(generator) == Approx(35));
+	CHECK(net.Current(pack) == Approx(-5));
+	REQUIRE(net.SetSource(generator, 0, 0.05));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(pack) == Approx(30));
+	CHECK(net.Current(generator) == 0);
+	checkChargerBalance(net);
+}
+
+TEST_CASE("charging circuit: reversible rotary generator starts, coasts through zero, trips and restarts")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	auto const generator{net.AddRotaryConverter({1.2, 0.03, 18, 60, 0.95, 0.09, 110, 80, 0.25, 3, true}).value()};
+	REQUIRE(net.AddCharger(generator, chargerConfig()));
+	auto const &state{*net.Charging()};
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(pack) == 0);
+	REQUIRE(net.SetRotarySupply(3000));
+	REQUIRE(net.Update(true, 4));
+	CHECK(net.ContactorAt(*state.bac).Closed());
+	CHECK(net.Current(pack) < 0);
+	checkChargerBalance(net);
+	REQUIRE(net.SetRotarySupply(0));
+	bool reversed{};
+	bool released{};
+	for (int step = 0; step < 300; ++step)
+	{
+		REQUIRE(net.Update(true, 0.005));
+		if (net.Current(generator) < -12 && net.Current(pack) > 0)
+			reversed = true;
+		if (reversed && !net.ContactorAt(*state.bac).Closed())
+		{
+			released = true;
+			break;
+		}
+	}
+	CHECK(reversed);
+	CHECK(released);
+	CHECK_FALSE(net.FuseBlown(state.cable));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(pack) == 0);
+	CHECK(net.Rotary()->Speed() > 0);
+	REQUIRE(net.SetRotarySupply(3000));
+	REQUIRE(net.Update(true, 4));
+	CHECK(net.Current(pack) < 0);
+}
+
+TEST_CASE("charging circuit: external supply, main disconnect and a single 60 A series fuse rating")
+{
+	Circuit net;
+	auto const pack{net.AddBattery(lead()).value()};
+	auto const generator{net.AddSource(Bus::converter, 0, 0.1).value()};
+	auto const plug{net.AddExternalCharger(110, 0.1, 15).value()};
+	REQUIRE(net.AddCharger(generator, chargerConfig()));
+	auto const cable{net.Charging()->cable};
+	CHECK_FALSE(net.Commanded(plug));
+	REQUIRE(net.SetEnabled(plug, true));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(plug) == Approx(15));
+	CHECK(net.Current(pack) == Approx(-15));
+	CHECK(net.Current(generator) == 0);
+	REQUIRE(net.Update(false, 0.1));
+	CHECK(net.Current(pack) == 0);
+	CHECK(net.Current(plug) == 0);
+	REQUIRE(net.SetEnabled(plug, false));
+	auto const load{net.AddCurrentLoad(Bus::control, 61, 50).value()};
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.FuseBlown(cable));
+	CHECK(net.Current(pack) == 0);
+	CHECK(net.Current(load) == 0);
+	REQUIRE(net.SetEnabled(load, false));
+	REQUIRE(net.ReplaceFuse(cable));
+	REQUIRE(net.SetEnabled(plug, true));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(pack) == Approx(-15));
+}
+
+TEST_CASE("charging circuit: exclusive source selection, protected BAC command and atomic rollback")
+{
+	Circuit net;
+	auto const one{net.AddSource(Bus::converter, 0, 0.2).value()};
+	auto const two{net.AddSource(Bus::converter, 110, 0.1).value()};
+	auto const pack{net.AddBattery(lead()).value()};
+	auto config{chargerConfig()};
+	CHECK_FALSE(net.AddCharger(pack, config));
+	config.tripDelay = -1;
+	CHECK_FALSE(net.AddCharger(one, config));
+	config = chargerConfig();
+	config.isolation = Circuit::Isolation::electronic;
+	config.chargeAmps = 0;
+	CHECK_FALSE(net.AddCharger(one, config));
+	config.isolation = Circuit::Isolation::diode;
+	CHECK_FALSE(net.AddCharger(one, config));
+	CHECK_FALSE(net.AddExternalCharger(110, 0.1, 0));
+	CHECK(net.CoilCount() == 0);
+	REQUIRE(net.AddCharger(one, chargerConfig()));
+	CHECK_FALSE(net.AddCharger(two, chargerConfig()));
+	auto const &state{*net.Charging()};
+	CHECK_FALSE(net.SetEnabled(*state.bac, true));
+	CHECK_FALSE(net.SetEnabled(state.feeder, true));
+	CHECK_FALSE(net.SetProgram({{{{}, {}}, {{1, 0}, {*state.bac}}}, {}}));
+	CHECK_FALSE(net.Commanded(two));
+	CHECK_FALSE(net.SetEnabled(two, true));
+	CHECK_FALSE(net.SelectConverter(pack));
+	CHECK_FALSE(net.LimitSource(one, 10));
+	REQUIRE(net.SelectConverter(two));
+	CHECK_FALSE(net.Commanded(one));
+	CHECK(net.Commanded(two));
+	auto const third{net.AddSource(Bus::converter, 112, 0.1).value()};
+	CHECK_FALSE(net.Commanded(third));
+	REQUIRE(net.Update(true, 0.3));
+	CHECK(net.Current(two) > 0);
+	REQUIRE(net.SetSource(two, 94, 0.1));
+	REQUIRE(net.Update(true, 0.01));
+	auto const saved{state.reverseSeconds};
+	std::array<Circuit::SwitchEvent, 1> const invalid{{{0.1, *state.bac, true}}};
+	CHECK_FALSE(net.Update(true, 0.2, invalid));
+	CHECK(state.reverseSeconds == saved);
+	CHECK(net.Commanded(*state.bac));
+	CHECK(net.ContactorAt(*state.bac).Closed());
+}
+
+TEST_CASE("charging circuit: interrupted pickup and changing machines require an open BAC")
+{
+	Circuit net;
+	REQUIRE(net.AddBattery(lead()));
+	auto const one{net.AddSource(Bus::converter, 110, 0.1).value()};
+	auto const two{net.AddSource(Bus::converter, 0, 0.1).value()};
+	REQUIRE(net.AddCharger(one, chargerConfig()));
+	auto const bac{*net.Charging()->bac};
+	REQUIRE(net.Update(true, 0.04));
+	REQUIRE(net.SetSource(one, 100, 0.1));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK_FALSE(net.Commanded(bac));
+	CHECK_FALSE(net.ContactorAt(bac).Closed());
+	REQUIRE(net.SetSource(one, 110, 0.1));
+	REQUIRE(net.Update(true, 0.2));
+	CHECK_FALSE(net.SelectConverter(two));
+	REQUIRE(net.SetEnabled(one, false));
+	REQUIRE(net.Update(true, 0.2));
+	REQUIRE(net.SelectConverter(two));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK_FALSE(net.ContactorAt(bac).Closed());
+	CHECK(net.Current(two) == 0);
+}

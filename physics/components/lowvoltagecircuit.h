@@ -76,6 +76,7 @@ class LowVoltageCircuit
 		double batteryJ{}; // positive on discharge
 		double loadJ{};
 		double wireJ{};
+		double chargerJ{}; // blocking diode and series charge regulator
 		double maxResidual{}; // largest accepted bus current imbalance in A
 		std::size_t iterations{};
 		std::size_t intervals{};
@@ -109,6 +110,36 @@ class LowVoltageCircuit
 	[[nodiscard]] bool SetRotarySupply(double volts);
 	[[nodiscard]] RotaryConverter const *Rotary() const { return rotary ? &rotary->model : nullptr; }
 	[[nodiscard]] bool RestoreRotary(RotaryConverter::State const &saved);
+
+	enum class Isolation { reverseCurrentRelay, diode, electronic };
+	struct ChargerConfig
+	{
+		Isolation isolation{Isolation::reverseCurrentRelay};
+		double feederOhms{}; // converter to control
+		double cableOhms{}; // control to battery, including return
+		double fuseAmps{60};
+		double pickupVolts{103};
+		double reverseAmps{12};
+		double tripDelay{}; // seconds above reverse threshold
+		Contactor::Config bac{};
+		double diodeDrop{};
+		double chargeAmps{}; // optional series regulator, required for electronic isolation
+	};
+	struct ChargingState
+	{
+		BranchId converter{};
+		BranchId feeder{};
+		BranchId cable{};
+		std::optional<BranchId> bac{};
+		double reverseSeconds{};
+		bool tripped{};
+		bool failed{};
+	};
+	[[nodiscard]] bool AddCharger(BranchId converter, ChargerConfig const &config);
+	[[nodiscard]] bool SelectConverter(BranchId id);
+	[[nodiscard]] bool SetReverseRelayFailed(bool failed);
+	[[nodiscard]] ChargingState const *Charging() const { return charger ? &charger->state : nullptr; }
+	[[nodiscard]] std::optional<BranchId> AddExternalCharger(double volts, double ohms, double amps);
 
 	// The circuit owns the initialized pack. All its sections form one series string.
 	[[nodiscard]] std::optional<BranchId> AddBattery(Battery battery, double fuseAmps = 0);
@@ -153,6 +184,7 @@ class LowVoltageCircuit
 		bool normallyClosed{};
 		bool programmed{};
 		bool allowReverse{};
+		bool oneWay{}; // link with forward drop in emf
 
 		[[nodiscard]] double Conductance(double volts) const;
 		[[nodiscard]] bool Conducts(bool batteryOn) const;
@@ -192,6 +224,19 @@ class LowVoltageCircuit
 	std::optional<Machine> rotary;
 	[[nodiscard]] bool settleSources(bool batteryOn, unsigned iterationLimit);
 	[[nodiscard]] bool advanceRotary(double duration);
+
+	struct Charger
+	{
+		ChargingState state;
+		double pickupVolts;
+		double reverseAmps;
+		double tripDelay;
+	};
+	std::optional<Charger> charger;
+	[[nodiscard]] bool prepareRelay(double &duration);
+	void advanceRelay(double duration);
+	[[nodiscard]] bool reverseOverload() const;
+	[[nodiscard]] bool selectLinkRegions(bool batteryOn);
 
 	struct Pack
 	{
