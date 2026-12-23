@@ -38,7 +38,7 @@ bool validDefinition(Battery::Config const &c)
 	                     c.maxCellVoltage, c.efficiencyEmpty, c.efficiencyFull, c.selfDischargePerDay, c.temperatureC,
 	                     c.resistanceTemperatureSlope, c.leakageTemperatureSlope};
 	return std::ranges::all_of(values, [](double value) { return std::isfinite(value); })
-	    && c.cellCount > 0 && c.capacityAh > 0 && c.cellOhmicResistance > 0 && c.peakCurrent > 0 && c.chargeCurrent >= 0
+	    && c.thermal.Valid() && c.cellCount > 0 && c.capacityAh > 0 && c.cellOhmicResistance > 0 && c.peakCurrent > 0 && c.chargeCurrent >= 0
 	    && c.minCellVoltage >= 0 && c.maxCellVoltage > c.minCellVoltage && c.efficiencyFull >= 0
 	    && c.efficiencyFull <= c.efficiencyEmpty && c.efficiencyEmpty > 0 && c.efficiencyEmpty <= 1
 	    && c.selfDischargePerDay >= 0 && c.selfDischargePerDay < 1 && c.temperatureC > -273.15
@@ -50,23 +50,46 @@ bool validDefinition(Battery::Config const &c)
 
 bool NickelIronBattery::Initialize(double const initialSoc)
 {
-	if (!validDefinition(config) || !std::isfinite(initialSoc) || initialSoc < 0 || initialSoc > 1)
+	return Initialize(BatteryStart::Fixed(initialSoc, config.temperatureC));
+}
+
+bool NickelIronBattery::Initialize(BatteryStart const &start)
+{
+	BatteryCondition condition;
+	if (!validDefinition(config) || !condition.Initialize(start) || !updateRates(condition))
 		return false;
-	auto const degrees{config.temperatureC - 20};
-	auto const factor{std::exp(-config.resistanceTemperatureSlope * degrees)};
-	auto const leakage{-std::log1p(-config.selfDischargePerDay) * std::exp(config.leakageTemperatureSlope * degrees) / 86400};
-	auto const ohms{config.cellOhmicResistance * factor * config.cellCount};
-	if (!std::isfinite(ohms) || ohms <= 0 || !std::isfinite(leakage) || !std::isfinite(config.ocv.back().cellVoltage * config.cellCount))
-		return false;
-	resistanceFactor = factor;
-	leakageRate = leakage;
 	state = {};
+	state.condition = condition;
 	state.cellCount = config.cellCount;
 	state.capacityAh = config.capacityAh;
-	state.cell.chargeAh = initialSoc * config.capacityAh;
+	state.cell.chargeAh = start.SectionSoc(0) * capacityAh();
 	ready = true;
 	OpenCircuit({});
 	return true;
+}
+
+bool NickelIronBattery::updateRates(BatteryCondition const &condition)
+{
+	auto const degrees{condition.temperatureC - 20};
+	auto const factor{condition.ResistanceFactor(config.resistanceTemperatureSlope)};
+	auto const leakage{-std::log1p(-config.selfDischargePerDay) * std::exp(config.leakageTemperatureSlope * degrees) / 86400};
+	auto const ohms{config.cellOhmicResistance * factor * config.cellCount};
+	if (!condition.Valid() || config.capacityAh * condition.capacitySOH <= 0 || !std::isfinite(ohms) || ohms <= 0
+	    || !std::isfinite(leakage) || !std::isfinite(config.ocv.back().cellVoltage * config.cellCount))
+		return false;
+	resistanceFactor = factor;
+	leakageRate = leakage;
+	return true;
+}
+
+double NickelIronBattery::unavailableAh() const
+{
+	return state.condition.UnavailableAh(config.capacityAh, config.thermal);
+}
+
+double NickelIronBattery::UsableCapacityAh(Connection const connection) const
+{
+	return std::max(0.0, RemainingCapacityAh(connection) - unavailableAh());
 }
 
 bool NickelIronBattery::ValidConnection(Connection const connection) const
@@ -85,7 +108,7 @@ double NickelIronBattery::RemainingCapacityAh(Connection const connection) const
 
 double NickelIronBattery::cellOcv(double const chargeAh) const
 {
-	return thevenin::CellOcv(config.ocv, chargeAh / config.capacityAh);
+	return thevenin::CellOcv(config.ocv, chargeAh / capacityAh());
 }
 
 double NickelIronBattery::cellEmf(State const &cell) const
@@ -119,7 +142,7 @@ double NickelIronBattery::decayRate(double const current) const
 {
 	if (current >= 0)
 		return leakageRate;
-	return leakageRate - current * (config.efficiencyEmpty - config.efficiencyFull) / config.capacityAh / 3600;
+	return leakageRate - current * (config.efficiencyEmpty - config.efficiencyFull) / capacityAh() / 3600;
 }
 
 NickelIronBattery::State NickelIronBattery::predict(State const &start, double const current, double const dt) const
@@ -157,7 +180,7 @@ double NickelIronBattery::pulseEnergy(double const current, double const dt) con
 	for (std::size_t i = 0; i < curve.size(); ++i)
 	{
 		auto const &point{curve[end.chargeAh > start.chargeAh ? i : curve.size() - i - 1]};
-		auto const q{point.soc * config.capacityAh};
+		auto const q{point.soc * capacityAh()};
 		if (q <= std::min(start.chargeAh, end.chargeAh) || q >= std::max(start.chargeAh, end.chargeAh))
 			continue;
 		auto const fraction{(q - start.chargeAh) / (end.chargeAh - start.chargeAh)};
@@ -178,13 +201,13 @@ NickelIronBattery::Limit NickelIronBattery::limit(double const current, double c
 	auto const end{predict(start, current, dt)};
 	if (current < 0)
 	{
-		if (start.chargeAh >= config.capacityAh || end.chargeAh >= config.capacityAh)
+		if (start.chargeAh >= capacityAh() || end.chargeAh >= capacityAh())
 			return Limit::capacity;
 		auto const upper{cellOcv(std::max(start.chargeAh, end.chargeAh)) - std::min(start.fastVoltage, end.fastVoltage)
 		                 - std::min(start.slowVoltage, end.slowVoltage) - current * resistance()};
 		return upper > config.maxCellVoltage ? Limit::voltage : Limit::none;
 	}
-	if (start.chargeAh <= 0 || end.chargeAh <= 0)
+	if (start.chargeAh <= unavailableAh() || end.chargeAh <= unavailableAh())
 		return Limit::capacity;
 	auto const lower{cellOcv(end.chargeAh) - std::max(start.fastVoltage, end.fastVoltage)
 	                 - std::max(start.slowVoltage, end.slowVoltage) - current * resistance()};
@@ -196,11 +219,11 @@ NickelIronBattery::Limits NickelIronBattery::CurrentLimits(Connection const conn
 	if (!ValidConnection(connection) || connection.mode == Mode::isolated || !std::isfinite(dt) || dt < 0
 	    || state.trip == Trip::invalidCircuit)
 		return {};
-	if (connection.mode == Mode::charging && state.cell.chargeAh >= config.capacityAh)
+	if (connection.mode == Mode::charging && state.cell.chargeAh >= capacityAh())
 		return {};
 	if (connection.mode == Mode::charging)
 		return {0, thevenin::SafeBound(config.chargeCurrent, [this, dt](double i) { return limit(-i, dt) == Limit::none; })};
-	if (state.trip != Trip::none || state.cell.chargeAh <= 0)
+	if (state.trip != Trip::none || state.cell.chargeAh <= unavailableAh())
 		return {};
 	return {thevenin::SafeBound(config.peakCurrent, [this, dt](double i) { return limit(i, dt) == Limit::none; }), 0};
 }
@@ -270,7 +293,7 @@ bool NickelIronBattery::evaluate(Input const &input, Result &result, State &next
 	readPoint(input.connection, result.limitingSection && time == 0 ? 0 : current, result.point);
 	next = predict(state.cell, result.point.current, time);
 	if (cause == Limit::capacity)
-		next.chargeAh = charging ? config.capacityAh : 0;
+		next.chargeAh = charging ? capacityAh() : std::min(state.cell.chargeAh, unavailableAh());
 	if (time < input.dt)
 		next = predict(next, 0, input.dt - time);
 	return thevenin::ValidPoint(result.point) && std::isfinite(result.point.voltage * result.point.current * time)
@@ -283,6 +306,34 @@ bool NickelIronBattery::Evaluate(Input const &input, Result &result) const
 	return evaluate(input, result, next);
 }
 
+double NickelIronBattery::heatLoss(State const &start, double const current, double const seconds) const
+{
+	auto const &rc{current < 0 ? config.charge : config.discharge};
+	auto const loss = [this, current, seconds](double volts, Branch const &branch) {
+		return config.thermal.PolarizationLoss(volts, current, resistanceFactor * branch.resistance, branch.seconds, seconds);
+	};
+	return config.cellCount * (current * current * resistance() + loss(start.fastVoltage, rc.fast) + loss(start.slowVoltage, rc.slow));
+}
+
+bool NickelIronBattery::advanceTemperature(Result const &result, double const dt)
+{
+	if (config.thermal.heatCapacity == 0)
+		return true;
+	auto condition{state.condition};
+	auto const time{result.appliedTime};
+	auto const amps{result.point.current};
+	condition.Advance(config.thermal, heatLoss(state.cell, amps, time), time);
+	if (time < dt)
+	{
+		auto const end{predict(state.cell, amps, time)};
+		condition.Advance(config.thermal, heatLoss(end, 0, dt - time), dt - time);
+	}
+	if (!updateRates(condition))
+		return false;
+	state.condition = condition;
+	return true;
+}
+
 bool NickelIronBattery::Update(Input const &input, Result &result)
 {
 	State next;
@@ -292,7 +343,7 @@ bool NickelIronBattery::Update(Input const &input, Result &result)
 		return true;
 	auto const time{result.appliedTime};
 	auto const energy{pulseEnergy(result.point.current, time)};
-	if (!std::isfinite(energy))
+	if (!std::isfinite(energy) || !advanceTemperature(result, input.dt))
 		return false;
 	state.deliveredKwh += std::max(0.0, energy);
 	state.receivedKwh += std::max(0.0, -energy);
@@ -321,7 +372,7 @@ void NickelIronBattery::TripCircuit()
 bool NickelIronBattery::ResetProtection()
 {
 	if (!ready || dischargeProtection == DischargeProtection::external || state.trip == Trip::invalidCircuit
-	    || Current() != 0 || state.cell.chargeAh <= 0 || cellEmf(state.cell) <= config.minCellVoltage)
+	    || Current() != 0 || state.cell.chargeAh <= unavailableAh() || cellEmf(state.cell) <= config.minCellVoltage)
 		return false;
 	state.trip = Trip::none;
 	return true;
@@ -332,13 +383,17 @@ bool NickelIronBattery::RestoreSnapshot(Snapshot const &snapshot)
 	auto const &cell{snapshot.cell};
 	if (!ready || snapshot.cellCount != config.cellCount || snapshot.capacityAh != config.capacityAh)
 		return false;
-	if (!std::isfinite(cell.chargeAh) || cell.chargeAh < 0 || cell.chargeAh > config.capacityAh
-	    || !std::isfinite(cell.fastVoltage) || !std::isfinite(cell.slowVoltage) || cellEmf(cell) <= 0
+	auto const capacity{config.capacityAh * snapshot.condition.capacitySOH};
+	if (!snapshot.condition.Valid() || capacity <= 0 || !std::isfinite(cell.chargeAh) || cell.chargeAh < 0 || cell.chargeAh > capacity
+	    || !std::isfinite(cell.fastVoltage) || !std::isfinite(cell.slowVoltage)
+	    || thevenin::CellOcv(config.ocv, cell.chargeAh / capacity) <= cell.fastVoltage + cell.slowVoltage
 	    || !std::isfinite(snapshot.deliveredKwh) || snapshot.deliveredKwh < 0
 	    || !std::isfinite(snapshot.receivedKwh) || snapshot.receivedKwh < 0
 	    || snapshot.lastPoint.sections.size() != 1 || !thevenin::ValidPoint(snapshot.lastPoint))
 		return false;
 	if (dischargeProtection == DischargeProtection::external && snapshot.trip != Trip::none && snapshot.trip != Trip::invalidCircuit)
+		return false;
+	if (!updateRates(snapshot.condition))
 		return false;
 	state = snapshot;
 	return true;

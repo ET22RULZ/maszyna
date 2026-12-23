@@ -38,12 +38,13 @@ bool validDefinition(Battery::Config const &c, bool const internalRelay)
 	return c.sectionCount > 0 && c.cellsPerSection > 0 && c.capacityAh > 0 && c.cellOhmicResistance > 0
 	    && c.cellPolarizationResistance >= 0 && c.timeConstant > 0 && c.peakCurrent > 0 && c.chargeCurrent >= 0
 	    && c.chargeEfficiency > 0 && c.chargeEfficiency <= 1 && c.minCellVoltage >= 0 && c.minCellVoltage < c.maxCellVoltage
+	    && c.thermal.Valid() && std::isfinite(c.resistanceTemperatureSlope) && c.resistanceTemperatureSlope >= 0
 	    && c.maxSoc > 0 && c.maxSoc <= 1 && thevenin::ValidCurve(c.ocv) && (!internalRelay || validRelay(c));
 }
 
-double polarization(Battery::Config const &config, double const previous, double const current, double const dt)
+double polarization(Battery::Config const &config, double const previous, double const current, double const dt, double const factor)
 {
-	auto const target{current * config.cellPolarizationResistance * config.cellsPerSection};
+	auto const target{current * config.cellPolarizationResistance * config.cellsPerSection * factor};
 	return thevenin::Polarization(previous, target, dt, config.timeConstant);
 }
 
@@ -53,17 +54,13 @@ double chargeRate(Battery::Config const &config, double const current)
 }
 
 void advance(Battery::Config const &config, Battery::SectionState &section, double const current, double const dt,
-             bool const internalRelay)
+             bool const internalRelay, double const capacity, double const factor)
 {
 	if (dt <= 0)
 		return;
-	section.polarizationVoltage = polarization(config, section.polarizationVoltage, current, dt);
+	section.polarizationVoltage = polarization(config, section.polarizationVoltage, current, dt, factor);
 	auto const rate{chargeRate(config, current)};
-	// Without a latched relay, even a rounding residue after the last pulse would enable CanSupply().
-	if (!internalRelay && rate < 0 && dt >= section.chargeAh / -rate)
-		section.chargeAh = 0;
-	else
-		section.chargeAh = std::clamp(section.chargeAh + rate * dt, 0.0, config.capacityAh);
+	section.chargeAh = std::clamp(section.chargeAh + rate * dt, 0.0, capacity);
 	section.overloadTime = internalRelay && thevenin::AboveLimit(current, config.continuousCurrent) ? section.overloadTime + dt : 0;
 }
 
@@ -95,14 +92,40 @@ void combineStrings(Battery::Source &source, double const resistance)
 
 bool LeadAcidBattery::Initialize(double const initialSoc)
 {
-	if (!validDefinition(config, hasRelay()) || !std::isfinite(initialSoc) || initialSoc < 0 || initialSoc > 1)
+	return Initialize(BatteryStart::Fixed(initialSoc, config.temperatureC));
+}
+
+bool LeadAcidBattery::Initialize(BatteryStart const &start)
+{
+	BatteryCondition condition;
+	if (!validDefinition(config, hasRelay()) || !condition.Initialize(start))
+		return false;
+	auto const resistance{condition.ResistanceFactor(config.resistanceTemperatureSlope) * config.cellOhmicResistance};
+	if (!std::isfinite(resistance) || resistance <= 0 || config.capacityAh * condition.capacitySOH <= 0)
 		return false;
 	state = {};
-	state.sections.assign(config.sectionCount, SectionState{initialSoc * config.capacityAh, 0, config.temperatureC, 0});
-	if (hasRelay() && initialSoc <= config.minSoc)
-		state.trip = Trip::empty;
+	state.condition = condition;
+	state.sections.reserve(config.sectionCount);
+	for (int i = 0; i < config.sectionCount; ++i)
+	{
+		auto const soc{start.SectionSoc(i)};
+		state.sections.emplace_back(soc * capacityAh(), 0, condition.temperatureC, 0);
+		if (hasRelay() && soc <= config.minSoc)
+			state.trip = Trip::empty;
+	}
 	readIdle({}, state.lastPoint);
 	return true;
+}
+
+double LeadAcidBattery::reserveAh() const
+{
+	auto const relay{hasRelay() ? config.minSoc * capacityAh() : 0.0};
+	return std::max(relay, state.condition.UnavailableAh(config.capacityAh, config.thermal));
+}
+
+double LeadAcidBattery::resistanceFactor() const
+{
+	return state.condition.ResistanceFactor(config.resistanceTemperatureSlope);
 }
 
 int LeadAcidBattery::SectionCount() const
@@ -134,7 +157,7 @@ int LeadAcidBattery::ParallelStrings(Connection const connection) const
 
 double LeadAcidBattery::emf(SectionState const &section) const
 {
-	return config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / config.capacityAh) - section.polarizationVoltage;
+	return config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / capacityAh()) - section.polarizationVoltage;
 }
 
 double LeadAcidBattery::stringEmf(int const first, int const count) const
@@ -152,7 +175,7 @@ double LeadAcidBattery::StateOfCharge() const
 	double charge{};
 	for (auto const &section : state.sections)
 		charge += section.chargeAh;
-	return charge / (config.capacityAh * SectionCount());
+	return charge / (capacityAh() * SectionCount());
 }
 
 double LeadAcidBattery::availableAh(Connection const connection, double const reserve) const
@@ -162,7 +185,7 @@ double LeadAcidBattery::availableAh(Connection const connection, double const re
 	double available{};
 	for (int j = 0; j < parallel; ++j)
 	{
-		double weakest{config.capacityAh};
+		double weakest{capacityAh()};
 		for (int k = 0; k < series; ++k)
 			weakest = std::min(weakest, state.sections[j * series + k].chargeAh);
 		available += std::max(0.0, weakest - reserve);
@@ -190,7 +213,7 @@ bool LeadAcidBattery::Describe(Connection const connection, Source &source) cons
 		return true;
 
 	auto const series{connection.sectionsInSeries};
-	auto const resistance{config.cellOhmicResistance * config.cellsPerSection * series};
+	auto const resistance{config.cellOhmicResistance * resistanceFactor() * config.cellsPerSection * series};
 	if (!std::isfinite(resistance) || resistance <= 0)
 		return false;
 	source.segments.reserve(state.sections.size());
@@ -220,7 +243,7 @@ void LeadAcidBattery::readIdle(Connection const connection, Point &point) const
 	for (std::size_t i = 0; i < state.sections.size(); ++i)
 	{
 		auto const &section{state.sections[i]};
-		auto const open{config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / config.capacityAh)};
+		auto const open{config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / capacityAh())};
 		point.sections[i] = {open, open - section.polarizationVoltage, 0};
 		voltage += point.sections[i].terminalVoltage;
 		++inString;
@@ -255,7 +278,7 @@ bool LeadAcidBattery::resolvePoint(Input const &input, Result &result) const
 	point.voltage = found->emf - input.current * found->resistance;
 	point.current = input.current;
 	auto const series{connection.sectionsInSeries};
-	auto const resistance{config.cellOhmicResistance * config.cellsPerSection};
+	auto const resistance{config.cellOhmicResistance * resistanceFactor() * config.cellsPerSection};
 	auto const equalShare{input.current / ParallelStrings(connection)};
 	double total{};
 	for (int first = 0; first < SectionCount(); first += series)
@@ -277,16 +300,17 @@ bool LeadAcidBattery::resolvePoint(Input const &input, Result &result) const
 // worst value of each gives a conservative bound even if they move in opposite directions.
 double LeadAcidBattery::voltageMargin(SectionState const &section, double const current, double const dt, bool const charging) const
 {
-	auto const soc{(section.chargeAh + chargeRate(config, current) * dt) / config.capacityAh};
-	auto const end{polarization(config, section.polarizationVoltage, current, dt)};
+	auto const soc{(section.chargeAh + chargeRate(config, current) * dt) / capacityAh()};
+	auto const factor{resistanceFactor()};
+	auto const end{polarization(config, section.polarizationVoltage, current, dt, factor)};
 	auto const worst{charging ? std::min(section.polarizationVoltage, end) : std::max(section.polarizationVoltage, end)};
-	auto const volts{thevenin::CellOcv(config.ocv, soc) - current * config.cellOhmicResistance - worst / config.cellsPerSection};
+	auto const volts{thevenin::CellOcv(config.ocv, soc) - current * config.cellOhmicResistance * factor - worst / config.cellsPerSection};
 	return charging ? config.maxCellVoltage - volts : volts - config.minCellVoltage;
 }
 
 double LeadAcidBattery::sectionLimit(SectionState const &section, double const dt, bool const charging) const
 {
-	auto const room{charging ? config.maxSoc * config.capacityAh - section.chargeAh
+	auto const room{charging ? config.maxSoc * capacityAh() - section.chargeAh
 	                         : section.chargeAh - reserveAh()};
 	if (room <= 0)
 		return 0;
@@ -318,7 +342,7 @@ LeadAcidBattery::Limits LeadAcidBattery::CurrentLimits(Connection const connecti
 
 	// The strongest string may reach its limit before the weaker ones start conducting.
 	auto const series{connection.sectionsInSeries};
-	auto const resistance{config.cellOhmicResistance * config.cellsPerSection * series};
+	auto const resistance{config.cellOhmicResistance * resistanceFactor() * config.cellsPerSection * series};
 	double minimumVoltage{};
 	for (int first = 0; first < SectionCount(); first += series)
 	{
@@ -358,7 +382,7 @@ void LeadAcidBattery::checkSection(std::size_t const index, Result &result) cons
 		stop(0, Trip::overcurrent);
 		return;
 	}
-	auto const target{charging ? config.maxSoc * config.capacityAh : reserveAh()};
+	auto const target{charging ? config.maxSoc * capacityAh() : reserveAh()};
 	stop(std::max(0.0, (target - section.chargeAh) / chargeRate(config, current)), Trip::empty);
 	auto const safe = [this, &section, current, charging](double time) {
 		return voltageMargin(section, current, time, charging) >= 0;
@@ -393,6 +417,37 @@ bool LeadAcidBattery::Evaluate(Input const &input, Result &result) const
 	return std::isfinite(result.point.voltage * result.point.current * result.appliedTime);
 }
 
+bool LeadAcidBattery::advanceTemperature(Result const &result, double const dt)
+{
+	if (config.thermal.heatCapacity == 0)
+		return true;
+	auto const time{result.appliedTime};
+	auto const factor{resistanceFactor()};
+	auto const ohms{config.cellOhmicResistance * config.cellsPerSection * factor};
+	auto const branch{config.cellPolarizationResistance * config.cellsPerSection * factor};
+	double heating{};
+	double idle{};
+	for (std::size_t i = 0; i < state.sections.size(); ++i)
+	{
+		auto const amps{result.point.sections[i].current};
+		auto const volts{state.sections[i].polarizationVoltage};
+		heating += amps * amps * ohms + config.thermal.PolarizationLoss(volts, amps, branch, config.timeConstant, time);
+		if (time < dt)
+		{
+			auto const end{polarization(config, volts, amps, time, factor)};
+			idle += config.thermal.PolarizationLoss(end, 0, branch, config.timeConstant, dt - time);
+		}
+	}
+	auto condition{state.condition};
+	condition.Advance(config.thermal, heating, time);
+	condition.Advance(config.thermal, idle, dt - time);
+	auto const resistance{condition.ResistanceFactor(config.resistanceTemperatureSlope) * config.cellOhmicResistance};
+	if (!condition.Valid() || !std::isfinite(resistance) || resistance <= 0)
+		return false;
+	state.condition = condition;
+	return true;
+}
+
 bool LeadAcidBattery::Update(Input const &input, Result &result)
 {
 	if (!Evaluate(input, result))
@@ -400,10 +455,21 @@ bool LeadAcidBattery::Update(Input const &input, Result &result)
 	if (input.dt == 0)
 		return true;
 	auto const time{result.appliedTime};
+	auto const factor{resistanceFactor()};
+	auto const floorAh{reserveAh()};
+	if (!advanceTemperature(result, input.dt))
+		return false;
 	for (std::size_t i = 0; i < state.sections.size(); ++i)
 	{
-		advance(config, state.sections[i], result.point.sections[i].current, time, hasRelay());
-		advance(config, state.sections[i], 0, input.dt - time, hasRelay());
+		auto &section{state.sections[i]};
+		auto const current{result.point.sections[i].current};
+		// Stop exactly on the available charge boundary, without discarding cold charge.
+		auto const drained{current > 0 && time > 0 && time >= (section.chargeAh - floorAh) / -chargeRate(config, current)};
+		advance(config, section, current, time, hasRelay(), capacityAh(), factor);
+		if (!hasRelay() && drained)
+			section.chargeAh = floorAh;
+		advance(config, section, 0, input.dt - time, hasRelay(), capacityAh(), factor);
+		section.temperatureC = state.condition.temperatureC;
 	}
 	auto const energy{result.point.voltage * result.point.current * time / 3.6e6};
 	state.deliveredKwh += std::max(0.0, energy);
@@ -438,7 +504,7 @@ bool LeadAcidBattery::ResetProtection()
 		return false;
 	for (auto const &section : state.sections)
 	{
-		if (section.chargeAh < config.resetSoc * config.capacityAh || emf(section) < config.resetCellVoltage * config.cellsPerSection)
+		if (section.chargeAh < config.resetSoc * capacityAh() || emf(section) < config.resetCellVoltage * config.cellsPerSection)
 			return false;
 	}
 	state.trip = Trip::none;
@@ -451,6 +517,11 @@ bool LeadAcidBattery::ResetProtection()
 bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const count{state.sections.size()};
+	auto const &condition{snapshot.condition};
+	auto const capacity{config.capacityAh * condition.capacitySOH};
+	auto const resistance{condition.ResistanceFactor(config.resistanceTemperatureSlope) * config.cellOhmicResistance};
+	if (!condition.Valid() || capacity <= 0 || !std::isfinite(resistance) || resistance <= 0)
+		return false;
 	if (!hasRelay() && snapshot.trip != Trip::none && snapshot.trip != Trip::invalidCircuit)
 		return false;
 	if (count == 0 || snapshot.sections.size() != count || snapshot.lastPoint.sections.size() != count
@@ -460,10 +531,11 @@ bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 		return false;
 	for (auto const &section : snapshot.sections)
 	{
-		if (!std::isfinite(section.chargeAh) || section.chargeAh < 0 || section.chargeAh > config.capacityAh
+		if ((!hasRelay() && section.temperatureC != condition.temperatureC) || !std::isfinite(section.chargeAh)
+		    || section.chargeAh < 0 || section.chargeAh > capacity
 		    || !std::isfinite(section.polarizationVoltage) || !std::isfinite(section.temperatureC)
 		    || !std::isfinite(section.overloadTime) || section.overloadTime < 0 || (!hasRelay() && section.overloadTime != 0)
-		    || emf(section) <= 0)
+		    || config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / capacity) <= section.polarizationVoltage)
 			return false;
 	}
 	state = snapshot;

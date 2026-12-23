@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #pragma once
 
+#include "physics/components/batterycondition.h"
 #include "physics/components/batterythevenin.h"
 #include "physics/components/storageport.h"
 
@@ -50,6 +51,8 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 		double resetCellVoltage{};
 		double resetSoc{};
 		double temperatureC{20.0};
+		double resistanceTemperatureSlope{};
+		BatteryThermal thermal;
 	};
 	Config config;
 
@@ -63,6 +66,7 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 
 	struct Snapshot
 	{
+		BatteryCondition condition;
 		std::vector<SectionState> sections;
 		Trip trip{Trip::none};
 		double deliveredKwh{};
@@ -72,6 +76,9 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	};
 
 	[[nodiscard]] bool Initialize(double initialSoc);
+	[[nodiscard]] bool Initialize(BatteryStart const &start);
+	[[nodiscard]] BatteryCondition const &Condition() const { return state.condition; }
+	[[nodiscard]] bool SetAmbientTemperature(double degrees) { return state.condition.SetAmbientTemperature(degrees); }
 	[[nodiscard]] int SectionCount() const;
 	[[nodiscard]] bool ValidConnection(Connection connection) const;
 	[[nodiscard]] int ParallelStrings(Connection connection) const;
@@ -101,8 +108,11 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
   private:
 	DischargeProtection dischargeProtection{DischargeProtection::internal};
 	Snapshot state;
+	[[nodiscard]] double capacityAh() const { return config.capacityAh * state.condition.capacitySOH; }
 	[[nodiscard]] bool hasRelay() const { return dischargeProtection == DischargeProtection::internal; }
-	[[nodiscard]] double reserveAh() const { return hasRelay() ? config.minSoc * config.capacityAh : 0.0; }
+	[[nodiscard]] double reserveAh() const;
+	[[nodiscard]] double resistanceFactor() const;
+	[[nodiscard]] bool advanceTemperature(Result const &result, double dt);
 	[[nodiscard]] double emf(SectionState const &section) const;
 	[[nodiscard]] double stringEmf(int first, int count) const;
 	[[nodiscard]] double availableAh(Connection connection, double reserve) const;

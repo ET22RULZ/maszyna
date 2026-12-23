@@ -350,3 +350,134 @@ TEST_CASE("NiFe and lead-acid auxiliary models use their own charge and idle law
 	CHECK(lead.StateOfCharge() == Approx(0.525));
 	CHECK(nickel.StateOfCharge() == Approx(charged * 0.99));
 }
+
+TEST_CASE("NiFe: worn capacity and resistance affect charging, sag and energy independently")
+{
+	Battery aux;
+	aux.config = reference();
+	aux.config.selfDischargePerDay = 0;
+	auto start{physics::BatteryStart::Fixed(0.5, 20)};
+	start.capacitySOH = {0.8, 0.8};
+	start.resistanceSOH = {1.5, 1.5};
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.StateOfCharge() == Approx(0.5));
+	CHECK(aux.RemainingCapacityAh(load) == Approx(24));
+	Battery::Result step;
+	REQUIRE(aux.Evaluate({load, 10, 1}, step));
+	CHECK(step.point.voltage == Approx(72 * (1.318 - 10 * 1.5 * 0.00325)));
+	REQUIRE(aux.Update({load, 10, 360}, step));
+	CHECK(aux.StateOfCharge() == Approx(23.0 / 48));
+	REQUIRE(aux.Update({charger, -10, 360}, step));
+	CHECK(aux.RemainingCapacityAh(load) > 23);
+	CHECK(aux.RemainingCapacityAh(load) < 24);
+	CHECK(aux.TakeSnapshot().receivedKwh > 0);
+}
+
+TEST_CASE("NiFe: cold limits preserve locked charge even below the temperature threshold")
+{
+	Battery aux;
+	aux.config = reference();
+	aux.config.thermal = {1000, 5, 0.01};
+	aux.config.selfDischargePerDay = 0;
+	auto start{physics::BatteryStart::Fixed(0.1, -10)};
+	REQUIRE(aux.Initialize(start));
+	CHECK_FALSE(aux.CanSupply(load));
+	CHECK(aux.UsableCapacityAh(load) == 0);
+	Battery::Result step;
+	REQUIRE(aux.Update({load, 1, 60}, step));
+	CHECK(step.appliedTime == 0);
+	CHECK(aux.RemainingCapacityAh(load) == Approx(6));
+	CHECK(aux.CurrentLimits(charger, 1).charge > 0);
+	REQUIRE(aux.SetAmbientTemperature(20));
+	REQUIRE(aux.Update({{}, 0, 3600}, step));
+	CHECK(aux.UsableCapacityAh(load) == Approx(6));
+	CHECK(aux.CanSupply(load));
+
+	aux.config.thermal.heatCapacity = 0;
+	aux.config.thermal.conductance = 0;
+	start.soc = {0.4, 0.4};
+	REQUIRE(aux.Initialize(start));
+	REQUIRE(aux.Update({load, 2, 14400}, step));
+	CHECK(step.appliedTime == Approx(10800));
+	CHECK(aux.StateOfCharge() == Approx(0.3));
+	CHECK(aux.UsableCapacityAh(load) == 0);
+}
+
+TEST_CASE("NiFe: weather, random health and both RC branches survive a snapshot without a new draw")
+{
+	Battery aux;
+	aux.config = reference();
+	aux.config.thermal = {75000, 5, 0.003};
+	physics::BatteryStart start;
+	start.soc = {0.5, 0.7};
+	start.capacitySOH = {0.7, 0.95};
+	start.resistanceSOH = {1.05, 1.4};
+	start.scenarioSeed = 123;
+	start.vehicleId = "EU07-002";
+	start.ambientC = -5;
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.Condition().temperatureC == -5);
+	Battery::Result step;
+	REQUIRE(aux.Update({load, 8, 600}, step));
+	CHECK(aux.Condition().temperatureC > -5);
+	REQUIRE(aux.SetAmbientTemperature(10));
+	auto const saved{aux.TakeSnapshot()};
+	REQUIRE(aux.Update({{}, 0, 3600}, step));
+	REQUIRE(aux.Update({charger, -5, 600}, step));
+	auto const expected{aux.TakeSnapshot()};
+	REQUIRE(aux.Initialize(1));
+	REQUIRE(aux.RestoreSnapshot(saved));
+	REQUIRE(aux.Update({{}, 0, 3600}, step));
+	REQUIRE(aux.Update({charger, -5, 600}, step));
+	CHECK(aux.Condition().capacitySOH == saved.condition.capacitySOH);
+	CHECK(aux.Condition().resistanceSOH == saved.condition.resistanceSOH);
+	CHECK(aux.Condition().temperatureC == expected.condition.temperatureC);
+	CHECK(aux.Condition().ambientC == 10);
+	CHECK(aux.TerminalVoltage() == expected.lastPoint.voltage);
+	CHECK(aux.TakeSnapshot().cell.chargeAh == expected.cell.chargeAh);
+	CHECK(aux.TakeSnapshot().cell.fastVoltage == expected.cell.fastVoltage);
+	CHECK(aux.TakeSnapshot().cell.slowVoltage == expected.cell.slowVoltage);
+	CHECK(aux.TakeSnapshot().receivedKwh == expected.receivedKwh);
+	auto invalid{saved};
+	invalid.condition.resistanceSOH = 0;
+	CHECK_FALSE(aux.RestoreSnapshot(invalid));
+	CHECK(aux.Condition().temperatureC == expected.condition.temperatureC);
+}
+
+TEST_CASE("NiFe: heat includes polarization relaxation and excludes rejected current")
+{
+	Battery aux;
+	aux.config = reference();
+	aux.config.thermal = {10000, 0, 0};
+	aux.config.resistanceTemperatureSlope = 0;
+	REQUIRE(aux.Initialize(0.6));
+	Battery::Result step;
+	REQUIRE(aux.Update({load, 81, 60}, step));
+	CHECK(aux.Condition().temperatureC == 20);
+	REQUIRE(aux.Update({load, 10, 60}, step));
+	auto const loaded{aux.Condition().temperatureC};
+	CHECK(loaded > 20 + 72 * 100 * 0.00325 * 60 / 10000);
+	auto const cell{aux.TakeSnapshot().cell};
+	auto const fast{cell.fastVoltage * cell.fastVoltage * 15 / (2 * 0.0025)};
+	auto const slow{cell.slowVoltage * cell.slowVoltage * 140 / (2 * 0.003)};
+	REQUIRE(aux.Update({{}, 0, 3600}, step));
+	CHECK(aux.Condition().temperatureC == Approx(loaded + 72 * (fast + slow) / 10000));
+}
+
+TEST_CASE("NiFe: dynamic temperature converges at normal physics tick sizes")
+{
+	Battery aux;
+	aux.config = reference();
+	aux.config.thermal = {75000, 5, 0.003};
+	REQUIRE(aux.Initialize(physics::BatteryStart::Fixed(0.7, -5)));
+	REQUIRE(aux.SetAmbientTemperature(12));
+	auto fine{aux};
+	Battery::Result step;
+	for (int tick = 0; tick < 600; ++tick)
+		REQUIRE(aux.Update({load, 10, 1}, step));
+	for (int tick = 0; tick < 6000; ++tick)
+		REQUIRE(fine.Update({load, 10, 0.1}, step));
+	CHECK(aux.Condition().temperatureC == Approx(fine.Condition().temperatureC).epsilon(0.0001));
+	CHECK(aux.StateOfCharge() == Approx(fine.StateOfCharge()).epsilon(0.00001));
+	CHECK(aux.TerminalVoltage() == Approx(fine.TerminalVoltage()).epsilon(0.0001));
+}

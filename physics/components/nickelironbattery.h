@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #pragma once
 
+#include "physics/components/batterycondition.h"
 #include "physics/components/batterythevenin.h"
 #include "physics/components/storageport.h"
 
@@ -52,6 +53,7 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 		double temperatureC{20};
 		double resistanceTemperatureSlope{}; // logarithmic increase per degree below 20 C
 		double leakageTemperatureSlope{}; // logarithmic increase per degree above 20 C
+		BatteryThermal thermal;
 	};
 	Config config;
 
@@ -64,6 +66,7 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 
 	struct Snapshot
 	{
+		BatteryCondition condition;
 		int cellCount{};
 		double capacityAh{};
 		State cell;
@@ -74,6 +77,9 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 	};
 
 	[[nodiscard]] bool Initialize(double initialSoc);
+	[[nodiscard]] bool Initialize(BatteryStart const &start);
+	[[nodiscard]] BatteryCondition const &Condition() const { return state.condition; }
+	[[nodiscard]] bool SetAmbientTemperature(double degrees) { return state.condition.SetAmbientTemperature(degrees); }
 	[[nodiscard]] bool ValidConnection(Connection connection) const;
 	[[nodiscard]] bool Describe(Connection connection, Source &source) const;
 	[[nodiscard]] Limits CurrentLimits(Connection connection, double dt) const;
@@ -84,8 +90,9 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 	void TripCircuit();
 	[[nodiscard]] bool ResetProtection();
 
-	[[nodiscard]] double StateOfCharge() const { return ready ? state.cell.chargeAh / config.capacityAh : 0; }
+	[[nodiscard]] double StateOfCharge() const { return ready ? state.cell.chargeAh / capacityAh() : 0; }
 	[[nodiscard]] double RemainingCapacityAh(Connection connection) const;
+	[[nodiscard]] double UsableCapacityAh(Connection connection) const;
 	[[nodiscard]] Point const &LastPoint() const { return state.lastPoint; }
 	[[nodiscard]] double TerminalVoltage() const { return state.lastPoint.voltage; }
 	[[nodiscard]] double Current() const { return state.lastPoint.current; }
@@ -98,7 +105,12 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 	bool ready{};
 	double resistanceFactor{};
 	double leakageRate{}; // per second
+	[[nodiscard]] bool updateRates(BatteryCondition const &condition);
+	[[nodiscard]] double unavailableAh() const;
+	[[nodiscard]] double heatLoss(State const &start, double current, double seconds) const;
+	[[nodiscard]] bool advanceTemperature(Result const &result, double dt);
 	Snapshot state;
+	[[nodiscard]] double capacityAh() const { return config.capacityAh * state.condition.capacitySOH; }
 
 	[[nodiscard]] State predict(State const &start, double current, double dt) const;
 	[[nodiscard]] double decayRate(double current) const;

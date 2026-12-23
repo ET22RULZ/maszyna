@@ -28,8 +28,10 @@ so they can be conservative immediately after current reversal.
 
 The auxiliary circuit owns any latching relay. Cell voltage, charge and
 current limits still apply. A depleted string can accept charge immediately.
-Temperature is fixed at initialization. This stage omits dynamic heating,
-aging, individual cell imbalance, the charger regulator and vehicle wiring.
+The C5 calibration keeps temperature fixed. Both chemistries support
+[optional initial wear and thermal dynamics](batterycondition.md).
+The string still omits individual cell imbalance, the charger regulator
+and vehicle wiring.
 
 ## EU07 reference case
 

@@ -1,7 +1,9 @@
 #include "doctest.h"
 #include "physics/components/auxiliarybattery.h"
 
+#include <cmath>
 #include <concepts>
+#include <limits>
 
 namespace
 {
@@ -198,4 +200,188 @@ TEST_CASE("auxiliary battery: rounding at the end of discharge cannot restore cu
 	CHECK(step.trip == Trip::empty);
 	CHECK(aux.RemainingCapacityAh(load) == 0);
 	CHECK_FALSE(aux.CanSupply(load));
+}
+
+TEST_CASE("auxiliary battery: independent health factors change capacity and load sag")
+{
+	Battery aux;
+	aux.config = definition();
+	physics::BatteryStart start;
+	start.soc = {0.5, 0.5};
+	start.capacitySOH = {0.8, 0.8};
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.StateOfCharge() == Approx(0.5));
+	CHECK(aux.RemainingCapacityAh(load) == Approx(4));
+	Battery::Result step;
+	REQUIRE(aux.Evaluate({load, 5, 1}, step));
+	auto const volts{step.point.voltage};
+	start.capacitySOH = {1, 1};
+	start.resistanceSOH = {1.5, 1.5};
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.RemainingCapacityAh(load) == Approx(5));
+	REQUIRE(aux.Evaluate({load, 5, 1}, step));
+	CHECK(volts - step.point.voltage == Approx(0.3));
+}
+
+TEST_CASE("auxiliary battery: stable per-vehicle draws, independent streams and section spread")
+{
+	Battery aux;
+	aux.config = definition();
+	aux.config.sectionCount = 4;
+	physics::BatteryStart start;
+	start.soc = {0.6, 0.9};
+	start.capacitySOH = {0.7, 1};
+	start.resistanceSOH = {1, 1.8};
+	start.scenarioSeed = 42;
+	CHECK_FALSE(aux.Initialize(start));
+	start.vehicleId = "EU07-001";
+	REQUIRE(aux.Initialize(start));
+	auto const original{aux.TakeSnapshot()};
+	auto const base{aux.StateOfCharge()};
+	CHECK(base >= 0.6);
+	CHECK(base <= 0.9);
+	CHECK(aux.Section(3).chargeAh == aux.Section(0).chargeAh);
+	CHECK(aux.Condition().capacitySOH >= 0.7);
+	CHECK(aux.Condition().capacitySOH <= 1);
+	CHECK(aux.Condition().resistanceSOH >= 1);
+	CHECK(aux.Condition().resistanceSOH <= 1.8);
+	start.vehicleId = "EU07-002";
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.StateOfCharge() != base);
+	CHECK(aux.Condition().capacitySOH != original.condition.capacitySOH);
+	start.vehicleId = "EU07-001";
+	++start.scenarioSeed;
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.Condition().resistanceSOH != original.condition.resistanceSOH);
+	--start.scenarioSeed;
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.StateOfCharge() == base);
+	CHECK(aux.Condition().capacitySOH == original.condition.capacitySOH);
+	start.sectionSocSpread = 0.04;
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.Condition().resistanceSOH == original.condition.resistanceSOH);
+	CHECK(aux.Section(3).chargeAh != aux.Section(0).chargeAh);
+	for (int i = 0; i < aux.SectionCount(); ++i)
+		CHECK(std::abs(aux.Section(i).chargeAh / (10 * aux.Condition().capacitySOH) - base) <= 0.04);
+	auto const spread{aux.TakeSnapshot()};
+	start.soc = {base, base};
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.Section(3).chargeAh == Approx(spread.sections[3].chargeAh));
+}
+
+TEST_CASE("auxiliary battery: cold charge is inaccessible until warm and is never created")
+{
+	Battery aux;
+	aux.config = definition();
+	aux.config.thermal = {1000, 10, 0.01};
+	aux.config.resistanceTemperatureSlope = 0.02;
+	auto start{physics::BatteryStart::Fixed(0.2, -10)};
+	REQUIRE(aux.Initialize(start));
+	CHECK(aux.Condition().temperatureC == -10);
+	CHECK(aux.UsableCapacityAh(load) == 0);
+	CHECK(aux.RemainingCapacityAh(load) == Approx(2));
+	CHECK_FALSE(aux.CanSupply(load));
+	Battery::Result step;
+	REQUIRE(aux.Update({load, 1, 5}, step));
+	CHECK(step.appliedTime == 0);
+	CHECK(aux.RemainingCapacityAh(load) == Approx(2));
+	REQUIRE(aux.SetAmbientTemperature(20));
+	REQUIRE(aux.Update({{}, 0, 100}, step));
+	CHECK(aux.Condition().temperatureC == Approx(20 - 30 / std::exp(1.0)));
+	CHECK(aux.Section(0).temperatureC == aux.Condition().temperatureC);
+	CHECK(aux.UsableCapacityAh(load) == Approx(2 - 3 / std::exp(1.0)));
+	CHECK(aux.StateOfCharge() == Approx(0.2));
+	CHECK(aux.CanSupply(load));
+	REQUIRE(aux.Evaluate({load, 2, 1}, step));
+	auto const cold{step.point.voltage};
+	REQUIRE(aux.Update({{}, 0, 3600}, step));
+	REQUIRE(aux.Evaluate({load, 2, 1}, step));
+	CHECK(step.point.voltage > cold);
+	CHECK(aux.UsableCapacityAh(load) == Approx(2));
+}
+
+TEST_CASE("auxiliary battery: heat uses each parallel string current and only the loaded interval")
+{
+	Battery aux;
+	aux.config = definition();
+	aux.config.sectionCount = 2;
+	aux.config.cellPolarizationResistance = 0;
+	aux.config.thermal = {1000, 0, 0};
+	REQUIRE(aux.Initialize(0.01));
+	Battery::Result step;
+	REQUIRE(aux.Evaluate({load, 10, 100}, step));
+	CHECK(aux.Condition().temperatureC == 20);
+	REQUIRE(aux.Update({load, 10, 100}, step));
+	CHECK(step.appliedTime == Approx(72));
+	CHECK(aux.Condition().temperatureC == Approx(20 + 2 * 5 * 5 * 0.12 * 72 / 1000));
+	CHECK(aux.UsableCapacityAh(load) == 0);
+	REQUIRE(aux.Update({{Mode::charging, 2}, -5, 10}, step));
+	CHECK(aux.Condition().temperatureC == Approx(20 + 2 * 5 * 5 * 0.12 * 82 / 1000));
+}
+
+TEST_CASE("auxiliary battery: restoring a warm worn battery reproduces the next pulse")
+{
+	Battery aux;
+	aux.config = definition();
+	aux.config.thermal = {1000, 3, 0.005};
+	aux.config.resistanceTemperatureSlope = 0.015;
+	auto start{physics::BatteryStart::Fixed(0.75, -5)};
+	start.initialTemperatureC = 12;
+	start.capacitySOH = {0.75, 0.75};
+	start.resistanceSOH = {1.2, 1.2};
+	REQUIRE(aux.Initialize(start));
+	Battery::Result step;
+	REQUIRE(aux.Update({load, 3, 60}, step));
+	auto const saved{aux.TakeSnapshot()};
+	REQUIRE(aux.Update({load, 5, 30}, step));
+	auto const expected{aux.TakeSnapshot()};
+	REQUIRE(aux.Initialize(1));
+	REQUIRE(aux.RestoreSnapshot(saved));
+	REQUIRE(aux.Update({load, 5, 30}, step));
+	CHECK(aux.Condition().temperatureC == expected.condition.temperatureC);
+	CHECK(aux.Condition().ambientC == -5);
+	CHECK(aux.TerminalVoltage() == expected.lastPoint.voltage);
+	CHECK(aux.Section(0).chargeAh == expected.sections[0].chargeAh);
+	CHECK(aux.TakeSnapshot().deliveredKwh == expected.deliveredKwh);
+}
+
+TEST_CASE("auxiliary battery: invalid health and thermal data cannot corrupt a running battery")
+{
+	Battery aux;
+	aux.config = definition();
+	REQUIRE(aux.Initialize(0.6));
+	auto const saved{aux.TakeSnapshot()};
+	physics::BatteryStart start;
+	start.vehicleId = "test";
+	SUBCASE("decreasing interval") { start.soc = {0.6, 0.4}; }
+	SUBCASE("no capacity") { start.capacitySOH = {0, 0}; }
+	SUBCASE("negative wear") { start.resistanceSOH = {0.9, 1}; }
+	SUBCASE("invalid ambient") { start.ambientC = -274; }
+	SUBCASE("invalid section spread") { start.sectionSocSpread = -0.5; }
+	SUBCASE("invalid cooling") { aux.config.thermal = {0, 10, 0}; }
+	CHECK_FALSE(aux.Initialize(start));
+	CHECK_FALSE(aux.SetAmbientTemperature(-300));
+	auto invalid{saved};
+	invalid.condition.capacitySOH = 0.1;
+	CHECK_FALSE(aux.RestoreSnapshot(invalid));
+	invalid = saved;
+	invalid.condition.temperatureC = std::numeric_limits<double>::quiet_NaN();
+	CHECK_FALSE(aux.RestoreSnapshot(invalid));
+	CHECK(aux.Condition().temperatureC == 20);
+	CHECK(aux.StateOfCharge() == Approx(0.6));
+}
+
+TEST_CASE("auxiliary battery: cooling weights early RC losses correctly during a long stop")
+{
+	Battery aux;
+	aux.config = definition();
+	aux.config.thermal = {200, 2, 0};
+	REQUIRE(aux.Initialize(0.7));
+	Battery::Result step;
+	REQUIRE(aux.Update({load, 10, 30}, step));
+	auto fine{aux};
+	REQUIRE(aux.Update({{}, 0, 1000}, step));
+	for (int tick = 0; tick < 1000; ++tick)
+		REQUIRE(fine.Update({{}, 0, 1}, step));
+	CHECK(aux.Condition().temperatureC == Approx(fine.Condition().temperatureC).epsilon(1e-10));
 }
