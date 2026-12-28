@@ -386,3 +386,50 @@ TEST_CASE("contactor: current and interlocks can delay a starting contact past t
 	REQUIRE(net.Update(true, 0.1));
 	CHECK(net.Synchronized());
 }
+
+TEST_CASE("LV faults: a broken winding releases, a welded armature holds its poles without coil current")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 110, 0.1));
+	auto config{winding()};
+	config.startingContactor = true;
+	auto const coil{net.AddContactor(Bus::control, config).value()};
+	auto const pole{net.AddContact(coil, Bus::control, Bus::converter, 0.1).value()};
+	REQUIRE(net.AddLoad(Bus::converter, 20));
+	REQUIRE(net.SetProgram({{{{}, {}}, {{1, 0}, {coil}}}, {}}));
+	CHECK_FALSE(net.SetFaults(coil, {.welded = true}));
+	REQUIRE(net.RequestPosition({1, 0}, 0.1));
+	REQUIRE(net.Update(true, 0.2));
+	REQUIRE(net.ContactorAt(coil).Closed());
+	REQUIRE(net.Current(pole) > 5);
+	SUBCASE("open circuit")
+	{
+		REQUIRE(net.SetFaults(coil, {.open = true}));
+		REQUIRE(net.Update(true, 0.005));
+		CHECK(net.Commanded(coil));
+		CHECK(net.Current(coil) == 0);
+		CHECK(net.ContactorAt(coil).Closed());
+		REQUIRE(net.Update(true, 0.2));
+		CHECK_FALSE(net.ContactorAt(coil).Closed());
+		CHECK(net.Current(pole) == 0);
+		CHECK_FALSE(net.Synchronized());
+		REQUIRE(net.SetFaults(coil, {}));
+		REQUIRE(net.Update(true, 0.2));
+		CHECK(net.Synchronized());
+	}
+	SUBCASE("welded")
+	{
+		REQUIRE(net.SetFaults(coil, {.welded = true}));
+		REQUIRE(net.RequestPosition({}, 0.15));
+		REQUIRE(net.Update(true, 1));
+		CHECK_FALSE(net.Commanded(coil));
+		CHECK(net.ContactorAt(coil).Current() < 1e-10);
+		CHECK(net.ContactorAt(coil).Closed());
+		CHECK(net.Current(pole) > 5);
+		CHECK_FALSE(net.Synchronized());
+		REQUIRE(net.SetFaults(coil, {}));
+		REQUIRE(net.Update(true, 0.2));
+		CHECK(net.Current(pole) == 0);
+		CHECK(net.Synchronized());
+	}
+}

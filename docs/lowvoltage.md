@@ -53,9 +53,10 @@ a 0.1 ohm link to control restores 107.8 V at the equipment.
   isolated source explicitly. A connected zero-volt source still conducts.
   Load current flows to the common return. Link current is positive from
   the first bus to the second.
-- The optional last argument is the instantaneous fuse rating. Zero omits
-  the fuse. An overload in either direction opens the affected branch.
-  All overloaded fuses in one calculation open together. Recalculation
+- The optional last argument is the fuse rating in A. Zero omits
+  the fuse. The default action is instantaneous in either direction.
+  Use `SetFuseI2t` for a thermal element (stage 12).
+  All instantaneous overloads in one calculation open together. Recalculation
   continues until no additional fuse opens. `ReplaceFuse` is explicit and
   a persistent overload will blow the replacement on the next update.
 - `Reading(bus)` gives the last settled voltage and summed currents. At
@@ -123,8 +124,9 @@ Individual devices can later implement their own dropout and restart logic.
 3. `CurrentLimits` and `Evaluate` check a candidate without advancing the
    batteries. A hard pack limit opens its branch for the rest of the
    interval. A limit reached partway through splits the interval. The
-   next interval tests availability again. Fuse trips also cause a new
-   balance calculation before any energy is committed.
+   next interval tests availability again. Instantaneous fuse trips also cause a new
+   balance calculation before any energy is committed. A thermal fuse
+   splits the step at melting and only carries current up to that point.
 4. Each pack gets one `Update` per accepted interval, including idle time.
    Passing zero seconds settles the network without integrating charge.
    On invalid input or failure to converge the call returns false and
@@ -404,8 +406,8 @@ supply loads above the charging limit during discharge. The model
 dissipates surplus voltage in a series regulator. It records that loss
 and diode loss in `chargerJ`. Contact and cable losses remain in `wireJ`.
 The two battery fuses carry the same series current in this common-return
-model. A single instantaneous 60 A cutout represents both poles. The model
-does not identify the failed pole or integrate fuse heating.
+model. A single 60 A cutout represents both poles. Thermal protection
+can be configured on `Charging()->cable`. The failed pole is unspecified.
 
 `SelectConverter(id)` selects exactly one output on the converter bus.
 With BAC closed, disable the old output with `SetEnabled`, advance the
@@ -464,7 +466,7 @@ panel displays rpm, armature current, L/s, pressure and cutout states.
 
 The motor circuit closes only when the contactor picks up. The winding
 can release on a sag and pick up again while the request persists.
-The instantaneous motor fuse opens on overcurrent and needs
+The motor fuse defaults to instantaneous action and needs
 `ReplaceFuse`. The branch current is limited by the actual bus
 voltage, resistance and back EMF. The model omits armature inductance
 and reverse power from a coasting motor.
@@ -537,7 +539,7 @@ interpolates between the cold and rated values using x. The optical
 output is x raised to twice the exponent. Steady brightness is thus
 (U/Un)^3.4. This approximation gives a cold current surge, gradual
 warm-up and residual glow after disconnect. It omits filament failure
-and colour shifts. An instantaneous fuse must tolerate the cold surge.
+and colour shifts. Size the fuse for the cold surge or specify its melting integral.
 
 For an LED use `AddPowerLoad` with the driver's rated input watts and
 lower regulation voltage. Relative output is delivered power divided by
@@ -613,7 +615,7 @@ battery ammeter a centre zero and allow negative travel for charging.
 | `i-auxconnected:` | `aux_battery_connected` | An enabled pack with an intact fuse and a conducting path from the battery bus |
 | `i-reversecurrent:` | `reverse_current_relay` | BR has tripped |
 | `i-batterycontactor:` | `battery_contactor` | BAC armature closed, including its release delay |
-| `i-auxfault:` | `aux_fault` | Blown fuse, battery limit, BR trip or failure, or rejected network step |
+| `i-auxfault:` | `aux_fault` | Active fault, blown fuse, battery limit, BR trip or rejected network step |
 
 With the circuit installed, the existing `lvoltage:` and the existing
 `lv_voltage` output (including UART) follow the control bus. The battery
@@ -659,3 +661,75 @@ The header in `LowVoltageMeters::csvHeader` defines the column order.
 `ReverseCurrentRelay` is the trip flag and `BatteryContactor` the actual
 contact state. Shorter transients may occur between log samples. Existing
 `.dat` files and the black-box tape format keep their column order.
+
+## Stage 12. Faults and protection
+
+Apply damage explicitly in C++ between simulation steps. It remains in
+effect until cleared. Normal switch commands, the contactor program and a
+converter restart cannot clear it. An unsuccessful fault request returns
+false without changing the branch. Call `UpdateCircuit` to refresh the
+readings. There are no random breakdowns.
+
+### Fault injection
+
+Here `net` is the vehicle's `LowVoltageCircuit`. Keep the branch IDs
+returned at registration. `SetFaults` replaces **all** the fault fields
+of the given branch. Pass `{}` to repair that branch, or edit a copy of
+`FaultsAt(id)` to change one field while retaining the others.
+
+| Operation | Effect |
+| --- | --- |
+| `net.SetCellShorted(pack, true)` | Bypass one cell in the first section of a series lead-acid or NiFe bank. The active cells determine EMF, resistance, terminal energy and heat. SOC and age are retained. Pass false to repair. |
+| `net.SetFaults(pack, {.open = true})` | Break the string in both directions. Other sources can still energize its bus. |
+| `net.SetFaults(link, {.extraOhms = 0.2})` | Add series resistance to a cable or contact. The extra voltage drop and Joule loss follow the actual current. |
+| `net.BlowFuse(id)` | Open an installed fuse, independent of its present current. |
+| `net.SetFaults(coil, {.welded = true})` | Hold an already closed armature. Linked poles, the economizer and interlocks follow that mechanical state. The winding can still de-energize. |
+| `net.SetFaults(coil, {.open = true})` | Break the winding supply. Existing magnetization decays and the normal release delay applies. |
+| `net.SetExcitationFault(mode)` | With a powered rotary converter, `regulatorLow` and `regulatorHigh` drive excitation towards the respective stop at the controller slew rate. `fieldLoss` allows exponential field decay while the motor runs. Use `RotaryConverter::ExcitationFault::none` to restore regulation. |
+| `net.SetReverseRelayFailed(true)` | Suppress BR operation. A reversible generator can take reverse current while BAC remains closed. Pass false to restore protection. |
+| `net.SetFaults(generator, {.open = true})` | Isolate one converter output. Its rotary drive loses input power and coasts. The existing vehicle fault `EquipmentFault::converter` isolates all local converter outputs independently. |
+| `net.SetFaults(load, {.shortOhms = 0.4})` | Replace a switched receiver by a finite resistance to return. The fault current heats the fuse, produces no light or drive torque and is included in load energy. A hot filament cools and a spinning motor coasts. |
+
+The cell bypass represents a terminal fault. It omits heat inside the
+shorted cell and requires at least one healthy cell. A load short uses the
+specified **total** fault-path resistance downstream of the switch.
+Zero clears the short. The existing battery current and voltage limits
+still apply. If the battery reaches a hard cutoff first, no further
+current from it heats the downstream fuse during that interval.
+
+The debug panel shows affected branch IDs, blown fuses, thermal elements
+at or above 50% of melting heat and excitation faults. `aux_fault` and
+the CSV fault flag also cover injected damage. A starting contactor fault
+can produce a contact mismatch or hold a local interlock. It does not
+change traction control or the shared `SCDelay` and `SCDDelay` intervals.
+
+### Thermal fuse
+
+For example, the following synthetic branch has a 10 A fuse with a
+100 A²s melting integral. Use the actual fuse data for a vehicle.
+
+```cpp
+auto const lamp = net.AddBulb(physics::LowVoltageBus::control, {100, 150, 0.1, 0.04}, 10);
+if (!lamp || !net.SetFuseI2t(*lamp, 100))
+    return false;
+```
+
+Set the positive integral on a cold, intact fuse. For rated current
+`In` and integral `K`, the cooling time constant is `tau = K / In²`.
+`FuseHeat(id)` is the fraction of melting heat. For constant current
+over one accepted interval the update is
+
+```text
+H(t + dt) = H(t) exp(-dt / tau) + (I / In)² (1 - exp(-dt / tau))
+```
+
+At large overloads this approaches the adiabatic I²t law. At rated
+current a cold fuse approaches the threshold without opening. A cold
+10 A, 100 A²s element carrying 20 A opens after about 288 ms.
+Both current directions heat the element. Disconnected intact fuses cool.
+The network solves again at the first melting time, including a trip
+exactly at the end of a step. Rejected steps retain the previous heat.
+A melted fuse stays open. `ReplaceFuse(id)` installs a cold element with
+the same rating and integral. A persistent short will heat it again.
+This is a single thermal time constant model without arcing or a
+manufacturer-specific time-current curve.

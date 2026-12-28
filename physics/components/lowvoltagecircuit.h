@@ -212,6 +212,28 @@ class LowVoltageCircuit
 	[[nodiscard]] bool SetSource(BranchId id, double emf, double resistance);
 	[[nodiscard]] bool SetEnabled(BranchId id, bool enabled);
 	[[nodiscard]] bool ReplaceFuse(BranchId id);
+	// A positive melting integral selects a thermal fuse. The branch supplies its rated amps.
+	[[nodiscard]] bool SetFuseI2t(BranchId id, double ampSquaredSeconds);
+	[[nodiscard]] double FuseHeat(BranchId id) const { return branches.at(id).heat; } // fraction of melting heat
+	[[nodiscard]] bool BlowFuse(BranchId id);
+
+	// Persistent damage is independent of switch commands. Zero ohms clears a link or load fault.
+	struct Faults
+	{
+		bool open{}; // broken battery string, winding or converter
+		bool welded{}; // armature stuck closed
+		double extraOhms{}; // link
+		double shortOhms{}; // load bypassed by a finite resistance
+		[[nodiscard]] bool Active() const { return open || welded || extraOhms > 0 || shortOhms > 0; }
+	};
+	[[nodiscard]] bool SetFaults(BranchId id, Faults faults);
+	[[nodiscard]] Faults const &FaultsAt(BranchId id) const { return branches.at(id).faults; }
+	[[nodiscard]] bool SetCellShorted(BranchId pack, bool shorted);
+	[[nodiscard]] bool CellShorted(BranchId pack) const;
+	[[nodiscard]] bool SetExcitationFault(RotaryConverter::ExcitationFault fault);
+	// A vehicle-wide converter outage is independent of a failed individual generator.
+	void SetConverterOutage(bool failed);
+	[[nodiscard]] std::size_t BranchCount() const { return branches.size(); }
 
 	// Opening the disconnect breaks links to the battery bus. Local terminal loads stay connected.
 	bool Update(bool batteryOn, double seconds = 0, std::span<SwitchEvent const> events = {}, unsigned iterationLimit = 64);
@@ -247,6 +269,14 @@ class LowVoltageCircuit
 		bool allowReverse{};
 		bool managed{}; // controlled by the pneumatic equipment
 		bool oneWay{}; // link with forward drop in emf
+		Faults faults{};
+		bool outage{};
+		double fuseTime{}; // cooling time constant, zero for instantaneous protection
+		double heat{};
+		[[nodiscard]] double LinkOhms() const { return resistance + faults.extraOhms; }
+		[[nodiscard]] double UsefulCurrent() const { return faults.shortOhms > 0 ? 0.0 : current; }
+		[[nodiscard]] bool Available() const { return enabled && !blown && !faults.open && !outage; }
+		[[nodiscard]] double TimeToMelt() const;
 
 		[[nodiscard]] double Conductance(double volts) const;
 		[[nodiscard]] bool Conducts(bool batteryOn) const;
@@ -356,6 +386,8 @@ class LowVoltageCircuit
 	[[nodiscard]] bool advance(bool batteryOn, double seconds, unsigned iterationLimit);
 	[[nodiscard]] bool advanceInterval(bool batteryOn, double seconds, unsigned iterationLimit);
 	[[nodiscard]] bool run(bool batteryOn, double seconds, std::span<SwitchEvent const> events, unsigned iterationLimit);
+	[[nodiscard]] bool checkFuses(double &duration);
+	[[nodiscard]] bool advanceFuses(double duration);
 	void account(double seconds);
 };
 

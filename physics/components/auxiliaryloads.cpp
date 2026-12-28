@@ -78,6 +78,8 @@ double LowVoltageCircuit::Output(BranchId const id) const
 		auto const ratedSpeed{(c.volts - c.resistance * c.torque / c.constant) / c.constant};
 		return motor->speed / ratedSpeed;
 	}
+	if (branch.faults.shortOhms > 0)
+		return 0;
 	if (branch.kind == Kind::powerLoad)
 		return std::clamp(Reading(branch.from).voltage * branch.current / branch.demand, 0.0, 1.0);
 	return branch.current > 0 ? 1.0 : 0.0;
@@ -101,7 +103,7 @@ bool LowVoltageCircuit::advanceLoads(double const seconds)
 	{
 		auto &branch{branches[bulb.branch]};
 		auto const &c{bulb.config};
-		auto const volts{branch.current > 0 ? Reading(branch.from).voltage : 0.0};
+		auto const volts{branch.UsefulCurrent() > 0 ? Reading(branch.from).voltage : 0.0};
 		// First-order approximation of normalized filament temperature. The
 		// equilibrium optical law is (U/Un)^exponent, including at a sag.
 		auto const target{std::sqrt(volts / c.volts)};
@@ -114,7 +116,7 @@ bool LowVoltageCircuit::advanceLoads(double const seconds)
 	{
 		auto &branch{branches[drive.branch]};
 		auto const &c{drive.config};
-		auto const acceleration{(c.constant * branch.current - c.torque) / c.inertia};
+		auto const acceleration{(c.constant * branch.UsefulCurrent() - c.torque) / c.inertia};
 		drive.speed = std::max(0.0, drive.speed + acceleration * seconds);
 		branch.emf = c.constant * drive.speed;
 		if (!std::isfinite(branch.emf))

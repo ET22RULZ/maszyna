@@ -208,3 +208,51 @@ TEST_CASE("LV meters: calibrated field and motor input current use the solved ma
 	CHECK(net.ReadMeters(true).inputCurrent == 0);
 	CHECK(net.ReadMeters(true).rpm > 0);
 }
+
+TEST_CASE("LV faults: regulator failure, field loss, generator isolation and recovery")
+{
+	using enum Converter::ExcitationFault;
+	Circuit net;
+	CHECK_FALSE(net.SetExcitationFault(fieldLoss));
+	auto const generator{net.AddRotaryConverter(machine()).value()};
+	REQUIRE(net.AddLoad(Bus::converter, 11));
+	REQUIRE(net.SetRotarySupply(3000));
+	REQUIRE(net.Update(true, 4));
+	REQUIRE(net.ReadMeters(true).converterVoltage == Approx(110).epsilon(0.001));
+	SUBCASE("regulator driven to either stop")
+	{
+		REQUIRE(net.SetExcitationFault(regulatorHigh));
+		REQUIRE(net.Update(true, 1));
+		CHECK(net.ReadMeters(true).converterVoltage > 120);
+		CHECK(net.ReadMeters(true).fault);
+		checkEnergy(net);
+		REQUIRE(net.SetExcitationFault(regulatorLow));
+		REQUIRE(net.Update(true, 1));
+		CHECK(net.ReadMeters(true).converterVoltage == 0);
+		CHECK(net.ReadMeters(true).rpm > 0);
+		REQUIRE(net.SetExcitationFault(none));
+	}
+	SUBCASE("loss of excitation with drive still powered")
+	{
+		REQUIRE(net.SetExcitationFault(fieldLoss));
+		REQUIRE(net.Update(true, 3));
+		CHECK(net.ReadMeters(true).converterVoltage < 50);
+		CHECK(net.ReadMeters(true).inputCurrent > 0);
+		checkEnergy(net);
+		REQUIRE(net.SetExcitationFault(none));
+	}
+	SUBCASE("machine outage")
+	{
+		REQUIRE(net.SetFaults(generator, {.open = true}));
+		REQUIRE(net.Update(true, 0.2));
+		CHECK(net.Current(generator) == 0);
+		CHECK(net.ReadMeters(true).inputCurrent == 0);
+		CHECK(net.ReadMeters(true).rpm > 0);
+		CHECK(net.ReadMeters(true).fault);
+		checkEnergy(net);
+		REQUIRE(net.SetFaults(generator, {}));
+	}
+	REQUIRE(net.Update(true, 4));
+	CHECK(net.ReadMeters(true).converterVoltage == Approx(110).epsilon(0.001));
+	CHECK_FALSE(net.ReadMeters(true).fault);
+}

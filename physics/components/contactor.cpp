@@ -44,11 +44,16 @@ double Contactor::MeanCurrent(double const volts, double const seconds) const
 	return std::lerp(state.current, volts / ohms, weight);
 }
 
-Contactor::Trial Contactor::Evaluate(bool const powered, double const volts, double const seconds, double const switchIn) const
+Contactor::Trial Contactor::Evaluate(bool const powered, double const volts, double const seconds, double const switchIn, bool const welded) const
 {
 	auto const ohms{Resistance()};
 	auto const target{powered ? volts / ohms : 0.0};
 	auto const tau{config.inductance / ohms};
+	if (welded && state.closed)
+	{
+		auto const current{std::lerp(state.current, target, -std::expm1(-seconds / tau))};
+		return {{current, 0, true}, seconds, powered ? MeanCurrent(volts, seconds) : 0.0, false};
+	}
 	auto const threshold{state.closed ? config.dropoutCurrent : config.pickupCurrent};
 	auto const delay{state.closed ? config.openingDelay : config.closingDelay};
 	auto const qualifies = [this, powered, threshold](double amps) {

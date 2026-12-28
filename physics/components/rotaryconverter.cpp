@@ -72,11 +72,16 @@ bool RotaryConverter::advance(Port const &port, double const volts, double const
 	auto const kineticBefore{KineticEnergy()};
 	// Integral field regulator with saturation. Once the drive is cut the field
 	// decays, but the armature remains connected until the output switch opens.
-	auto const error{1 - volts / config.regulatedVoltage};
-	auto nextField{port.motorVoltage > 0 ? std::clamp(state.field + error * seconds / config.fieldTime, 0.0, 1.0)
-	                                          : state.field * std::exp(-seconds / config.fieldDecay)};
+	auto error{1 - volts / config.regulatedVoltage};
+	if (excitation == ExcitationFault::regulatorLow)
+		error = -1;
+	if (excitation == ExcitationFault::regulatorHigh)
+		error = 1;
+	auto const powered{port.motorVoltage > 0 && excitation != ExcitationFault::fieldLoss};
+	auto nextField{powered ? std::clamp(state.field + error * seconds / config.fieldTime, 0.0, 1.0)
+	                       : state.field * std::exp(-seconds / config.fieldDecay)};
 	// A vanishing exponential must not keep the legacy "voltage > 0" flag alive forever.
-	if (port.motorVoltage == 0 && config.generatorConstant * nextField * nextSpeed < 1e-6)
+	if (!powered && config.generatorConstant * nextField * nextSpeed < 1e-6)
 		nextField = 0;
 	if (!RestoreSnapshot({nextSpeed, nextField}))
 		return false;

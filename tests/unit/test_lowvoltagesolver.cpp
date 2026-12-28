@@ -1230,3 +1230,178 @@ TEST_CASE("LV meters: CSV keeps the sign and leaves uncalibrated field current e
 	CHECK(values.at("aux_battery_charging") == 1);
 	CHECK(values.at("converter_field_current") == 2);
 }
+
+TEST_CASE("LV fuse: cold time-current curve, selective opening and interval energy are independent of frame time")
+{
+	for (auto const dt : {1.0, 0.01, 0.001})
+	{
+		Circuit net;
+		auto const supply{net.AddSource(Bus::control, 100, 0.1, 10).value()};
+		auto const load{net.AddLoad(Bus::control, 4.9, 10).value()};
+		REQUIRE(net.SetFuseI2t(supply, 200));
+		REQUIRE(net.SetFuseI2t(load, 100));
+		auto const melt{std::log(4.0 / 3.0)};
+		double joules{};
+		for (int i = 0; i < std::lround(1 / dt); ++i)
+		{
+			REQUIRE(net.Update(true, dt));
+			joules += net.LastBalance().loadJ;
+		}
+		CHECK(net.FuseBlown(load));
+		CHECK(net.Current(load) == 0);
+		CHECK(net.FuseHeat(load) == 1);
+		CHECK_FALSE(net.FuseBlown(supply));
+		CHECK(net.FuseHeat(supply) == Approx(4 * (1 - std::exp(-melt / 2)) * std::exp(-(1 - melt) / 2)));
+		CHECK(joules == Approx(98 * 20 * melt));
+	}
+}
+
+TEST_CASE("LV fuse: repeated pulses, cooling, reverse flow, replacement and rollback")
+{
+	Circuit net;
+	auto const supply{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const link{net.Connect(Bus::battery, Bus::control, 0.1, 10).value()};
+	auto const load{net.AddLoad(Bus::battery, 4.8).value()};
+	CHECK_FALSE(net.SetFuseI2t(supply, 100));
+	CHECK_FALSE(net.SetFuseI2t(link, -1));
+	CHECK_FALSE(net.SetFuseI2t(link, std::numeric_limits<double>::infinity()));
+	CHECK_FALSE(net.BlowFuse(load));
+	REQUIRE(net.SetFuseI2t(link, 100));
+	REQUIRE(net.Update(true, 0.15));
+	CHECK(net.Current(link) == Approx(-20));
+	auto const warm{net.FuseHeat(link)};
+	CHECK(warm == Approx(4 * (1 - std::exp(-0.15))));
+	CHECK_FALSE(net.SetFuseI2t(link, 200));
+	std::array invalid{Circuit::SwitchEvent{0.5, 999, false}};
+	CHECK_FALSE(net.Update(true, 1, invalid));
+	CHECK(net.FuseHeat(link) == warm);
+	CHECK_FALSE(net.FuseBlown(link));
+	REQUIRE(net.Update(false, 0.01));
+	CHECK(net.FuseHeat(link) == Approx(warm * std::exp(-0.01)));
+	REQUIRE(net.Update(true, 0.15));
+	CHECK(net.FuseBlown(link));
+	REQUIRE(net.ReplaceFuse(link));
+	CHECK(net.FuseHeat(link) == 0);
+	REQUIRE(net.Update(true, std::log(4.0 / 3.0)));
+	CHECK(net.FuseBlown(link));
+	CHECK(net.Current(link) == 0);
+	CHECK(net.Reading(Bus::battery).voltage == 0);
+	REQUIRE(net.ReplaceFuse(link));
+	REQUIRE(net.BlowFuse(link));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(link) == 0);
+}
+
+TEST_CASE("LV faults: a shorted lead cell removes one cell from a series string without resetting charge")
+{
+	Circuit net;
+	auto battery{lead()};
+	battery.config.sectionCount = 2;
+	battery.config.cellsPerSection = 25;
+	REQUIRE(battery.Initialize(0.5));
+	auto const id{net.AddBattery(battery).value()};
+	auto const cable{net.Connect(Bus::battery, Bus::control, 0.1).value()};
+	REQUIRE(net.AddCurrentLoad(Bus::control, 10, 50));
+	REQUIRE(net.SetCellShorted(id, true));
+	REQUIRE(net.SetFaults(cable, {.extraOhms = 0.2}));
+	REQUIRE(net.Update(true, 0.1));
+	auto const &model{std::get<Lead>(net.BatteryAt(id))};
+	CHECK(model.TerminalVoltage() == Approx(98 - 10 * 0.098));
+	CHECK(model.LastPoint().sections[0].terminalVoltage == Approx(24 * 1.98));
+	CHECK(model.LastPoint().sections[1].terminalVoltage == Approx(25 * 1.98));
+	CHECK(net.ReadMeters(true).batteryVoltage == Approx(model.TerminalVoltage()));
+	CHECK(net.ReadMeters(true).controlVoltage == Approx(model.TerminalVoltage() - 3));
+	CHECK(net.LastBalance().wireJ == Approx(3));
+	CHECK(net.LastBalance().batteryJ == Approx(model.TakeSnapshot().deliveredKwh * 3.6e6));
+	CHECK(net.ReadMeters(true).fault);
+	auto const soc{model.StateOfCharge()};
+	REQUIRE(net.SetFaults(id, {.open = true}));
+	REQUIRE(net.Update(true, 1));
+	CHECK_FALSE(net.ReadMeters(true).connected);
+	CHECK(net.Current(id) == 0);
+	CHECK(net.Reading(Bus::control).voltage == 0);
+	CHECK(model.StateOfCharge() == soc);
+	REQUIRE(net.SetCellShorted(id, false));
+	REQUIRE(net.SetFaults(cable, {}));
+	REQUIRE(net.SetFaults(id, {}));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.ReadMeters(true).controlVoltage == Approx(98));
+	CHECK_FALSE(net.ReadMeters(true).fault);
+	CHECK(model.StateOfCharge() < soc);
+}
+
+TEST_CASE("LV faults: a shorted NiFe cell reduces OCV and a broken string cannot charge")
+{
+	Circuit net;
+	auto const id{net.AddBattery(nickel()).value()};
+	REQUIRE(net.Update(true));
+	auto const volts{net.Reading(Bus::battery).voltage};
+	REQUIRE(net.SetCellShorted(id, true));
+	REQUIRE(net.Update(true));
+	CHECK(net.Reading(Bus::battery).voltage == Approx(volts * 71 / 72));
+	REQUIRE(net.SetFaults(id, {.open = true}));
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddSource(Bus::control, 105, 0.2));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Current(id) == 0);
+	CHECK_FALSE(net.ReadMeters(true).charging);
+	CHECK(net.ReadMeters(true).fault);
+}
+
+TEST_CASE("LV faults: load short bypasses the useful load and persists through fuse replacement")
+{
+	Circuit net;
+	auto const source{net.AddSource(Bus::control, 100, 0.1).value()};
+	auto const load{net.AddPowerLoad(Bus::control, 100, 70, 10).value()};
+	CHECK_FALSE(net.SetFaults(source, {.shortOhms = 1}));
+	CHECK_FALSE(net.SetFaults(load, {.extraOhms = 1}));
+	CHECK_FALSE(net.SetFaults(load, {.open = true}));
+	CHECK_FALSE(net.SetFaults(load, {.shortOhms = -1}));
+	CHECK_FALSE(net.SetFaults(load, {.shortOhms = std::numeric_limits<double>::quiet_NaN()}));
+	CHECK_FALSE(net.SetCellShorted(source, true));
+	CHECK_FALSE(net.SetFaults(999, {}));
+	REQUIRE(net.SetFuseI2t(load, 100));
+	REQUIRE(net.SetFaults(load, {.shortOhms = 0.9}));
+	REQUIRE(net.Update(true, 0.005));
+	CHECK(net.Current(load) == Approx(100));
+	CHECK(net.Output(load) == 0);
+	CHECK(net.ReadMeters(true).fault);
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.FuseBlown(load));
+	REQUIRE(net.ReplaceFuse(load));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.FuseBlown(load));
+	REQUIRE(net.SetFaults(load, {}));
+	CHECK(net.FuseBlown(load));
+	REQUIRE(net.ReplaceFuse(load));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(net.Output(load) == Approx(1));
+	CHECK_FALSE(net.ReadMeters(true).fault);
+}
+
+TEST_CASE("LV fuse: compressor inrush survives and a shorted motor trips without producing torque")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 100, 0.1));
+	auto config{pumpConfig()};
+	config.fuseAmps = 45;
+	REQUIRE(net.AddAuxiliaryCompressor(config));
+	auto const &pump{*net.Compressor()};
+	REQUIRE(net.SetFuseI2t(pump.motor, 2025));
+	REQUIRE(net.SetCompressorSupply(true, 0, 6));
+	SUBCASE("normal starting pulse")
+	{
+		REQUIRE(net.Update(true, 1));
+		CHECK(pump.speed > 0);
+		CHECK_FALSE(net.FuseBlown(pump.motor));
+		CHECK(net.FuseHeat(pump.motor) > 0);
+	}
+	SUBCASE("short")
+	{
+		REQUIRE(net.SetFaults(pump.motor, {.shortOhms = 0.4}));
+		REQUIRE(net.Update(true, 1));
+		CHECK(pump.speed == 0);
+		CHECK(net.FuseBlown(pump.motor));
+		CHECK_FALSE(net.ContactorAt(pump.contactor).Closed());
+	}
+}

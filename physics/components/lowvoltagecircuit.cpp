@@ -97,7 +97,7 @@ double accelerated(double const volts, double const delta, double const previous
 
 bool LowVoltageCircuit::Branch::Conducts(bool const batteryOn) const
 {
-	return enabled && !blown && (batteryOn || kind != Kind::link || (from != Bus::battery && to != Bus::battery));
+	return Available() && (batteryOn || kind != Kind::link || (from != Bus::battery && to != Bus::battery));
 }
 
 std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::add(Branch const branch)
@@ -154,6 +154,8 @@ std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddPowerLoad(Bus c
 
 double LowVoltageCircuit::Branch::Conductance(double const volts) const
 {
+	if (faults.shortOhms > 0)
+		return 1 / faults.shortOhms;
 	if (volts > knee && kind == Kind::currentLoad)
 		return demand / volts;
 	if (volts > knee && kind == Kind::powerLoad)
@@ -202,6 +204,7 @@ bool LowVoltageCircuit::ReplaceFuse(BranchId const id)
 	if (id >= branches.size() || !branches[id].blown)
 		return false;
 	branches[id].blown = false;
+	branches[id].heat = 0;
 	return true;
 }
 
@@ -228,18 +231,19 @@ void LowVoltageCircuit::updateVoltages(bool const batteryOn)
 			// A conducting diode has a fixed forward drop. A series regulator
 			// transfers equal current between buses even when limiting.
 			auto const limited{branch.region == Region::limited};
-			auto const offset{limited ? -branch.currentLimit : branch.emf / branch.resistance};
+			auto const offset{limited ? -branch.currentLimit : branch.emf / branch.LinkOhms()};
 			nodes[from].injection += offset;
 			nodes[to].injection -= offset;
 			if (!limited)
-				nodes[std::min(from, to)].links[std::max(from, to)] += 1 / branch.resistance;
+				nodes[std::min(from, to)].links[std::max(from, to)] += 1 / branch.LinkOhms();
 		}
 		else if (branch.region == Region::limited)
 			nodes[from].injection += branch.currentLimit;
 		else
 		{
 			nodes[from].ground += conductance(branch, readings[from].voltage);
-			nodes[from].injection += branch.emf / branch.resistance;
+			if (branch.faults.shortOhms == 0)
+				nodes[from].injection += branch.emf / branch.resistance;
 		}
 	}
 	auto const result{voltages(nodes)};
@@ -256,6 +260,12 @@ double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 			continue;
 		auto &from{readings[static_cast<std::size_t>(branch.from)]};
 		auto &to{readings[static_cast<std::size_t>(branch.to)]};
+		if (branch.faults.shortOhms > 0)
+		{
+			branch.current = from.voltage / branch.faults.shortOhms;
+			from.loadCurrent += branch.current;
+			continue;
+		}
 		switch (branch.kind)
 		{
 		case Kind::source:
@@ -282,7 +292,7 @@ double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 			if (branch.region == Region::blocked)
 				break;
 			branch.current = branch.region == Region::limited ? branch.currentLimit
-			                  : branchCurrent(from.voltage, to.voltage + branch.emf, branch.resistance);
+			                  : branchCurrent(from.voltage, to.voltage + branch.emf, branch.LinkOhms());
 			from.linkCurrent += branch.current;
 			to.linkCurrent -= branch.current;
 			break;
@@ -307,7 +317,7 @@ bool LowVoltageCircuit::selectLinkRegions(bool const batteryOn)
 	if (feeder.oneWay && feeder.Conducts(batteryOn))
 	{
 		auto const amps{branchCurrent(Reading(feeder.from).voltage, Reading(feeder.to).voltage + feeder.emf,
-		                              feeder.resistance)};
+		                              feeder.LinkOhms())};
 		auto const region{amps > 0 ? Region::linear : Region::blocked};
 		if (region != feeder.region && std::abs(amps) > currentTolerance * 0.01)
 		{
@@ -318,7 +328,7 @@ bool LowVoltageCircuit::selectLinkRegions(bool const batteryOn)
 	auto &cable{branches[charger->state.cable]};
 	if (cable.currentLimit > 0 && cable.Conducts(batteryOn))
 	{
-		auto const amps{branchCurrent(Reading(cable.from).voltage, Reading(cable.to).voltage, cable.resistance)};
+		auto const amps{branchCurrent(Reading(cable.from).voltage, Reading(cable.to).voltage, cable.LinkOhms())};
 		auto const region{amps > cable.currentLimit ? Region::limited : Region::linear};
 		if (region != cable.region && std::abs(amps - cable.currentLimit) > currentTolerance * 0.01)
 		{
@@ -337,7 +347,7 @@ bool LowVoltageCircuit::selectMotorRegions(bool const batteryOn)
 	bool changed{};
 	for (auto &motor : branches)
 	{
-		if (motor.kind != Kind::motor || !motor.Conducts(batteryOn))
+		if (motor.kind != Kind::motor || motor.faults.shortOhms > 0 || !motor.Conducts(batteryOn))
 			continue;
 		auto const amps{branchCurrent(Reading(motor.from).voltage, motor.emf, motor.resistance)};
 		auto const region{amps > 0 ? Region::linear : Region::blocked};
@@ -399,7 +409,7 @@ bool LowVoltageCircuit::settle(bool const batteryOn, unsigned const iterationLim
 	for (auto &branch : branches)
 	{
 		if (!branch.pack)
-			branch.region = (branch.oneWay || branch.kind == Kind::motor) ? Region::blocked : Region::linear;
+			branch.region = (branch.oneWay || (branch.kind == Kind::motor && branch.faults.shortOhms == 0)) ? Region::blocked : Region::linear;
 		if (branch.Conducts(batteryOn) && branch.region != Region::blocked)
 			upper = std::max(upper, branch.emf);
 	}

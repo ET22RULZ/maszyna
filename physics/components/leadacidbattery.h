@@ -72,6 +72,7 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 		double deliveredKwh{};
 		double receivedKwh{};
 		Point lastPoint;
+		bool cellShorted{}; // one cell bypassed in the series bank
 		std::optional<std::size_t> limitingSection; // zero-based physical section, latched until reset
 	};
 
@@ -102,6 +103,7 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	void TripCircuit();
 	[[nodiscard]] bool ResetProtection();
 
+	[[nodiscard]] bool CellShorted() const { return state.cellShorted; }
 	[[nodiscard]] Snapshot TakeSnapshot() const { return state; }
 	[[nodiscard]] bool RestoreSnapshot(Snapshot const &snapshot);
 
@@ -114,6 +116,8 @@ class StorageModel<StorageTechnology::leadAcid> : public StoragePort
 	[[nodiscard]] double resistanceFactor() const;
 	[[nodiscard]] bool advanceTemperature(Result const &result, double dt);
 	[[nodiscard]] double emf(SectionState const &section) const;
+	[[nodiscard]] double sectionFraction(std::size_t index) const;
+	[[nodiscard]] double stringResistance(int series) const;
 	[[nodiscard]] double stringEmf(int first, int count) const;
 	[[nodiscard]] double availableAh(Connection connection, double reserve) const;
 	[[nodiscard]] double voltageMargin(SectionState const &section, double current, double dt, bool charging) const;

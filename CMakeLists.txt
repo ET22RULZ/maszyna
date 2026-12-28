@@ -1048,6 +1048,7 @@ set(CORE_SOURCES
 "physics/components/auxiliaryloads.cpp"
 "physics/components/lowvoltage.cpp"
 "physics/components/lowvoltagecircuit.cpp"
+"physics/components/lowvoltagefaults.cpp"
 "physics/components/lowvoltagemeters.cpp"
 "physics/components/lowvoltagesolver.cpp"
 "physics/components/batterycondition.cpp"

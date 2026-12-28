@@ -64,12 +64,13 @@ bool LowVoltageCircuit::settleSources(bool const batteryOn, unsigned const itera
 		branch.resistance = machine.port.resistance;
 		return settle(batteryOn, iterationLimit);
 	};
-	if (!solve(machine.supply))
+	auto const drive{branch.faults.open || branch.outage ? 0.0 : machine.supply};
+	if (!solve(drive))
 		return false;
 	// A sagging line cannot draw power back from the drive motor. The LV armature
 	// can still accept reverse current when wired through a closed contact.
 	auto const backEmf{machine.model.Definition().motorConstant * machine.port.SpeedAt(branch.current)};
-	if (machine.supply > 0 && backEmf > machine.supply)
+	if (drive > 0 && backEmf > drive)
 		return solve(0);
 	return true;
 }
@@ -80,7 +81,7 @@ bool LowVoltageCircuit::advanceRotary(double const duration)
 		return true;
 	auto &machine{*rotary};
 	auto const &branch{branches[machine.branch]};
-	auto const connected{branch.enabled && !branch.blown && branch.region != Region::blocked};
+	auto const connected{branch.Available() && branch.region != Region::blocked};
 	auto const volts{connected ? Reading(branch.from).voltage : machine.port.emf};
 	return machine.model.advance(machine.port, volts, branch.current, duration, balance.rotary);
 }
@@ -129,7 +130,7 @@ bool LowVoltageCircuit::preparePacks()
 StoragePort::Input LowVoltageCircuit::inputFor(Pack const &pack, double const duration) const
 {
 	auto const &branch{branches[pack.branch]};
-	if (!branch.enabled || branch.blown || branch.region == Region::blocked)
+	if (!branch.Available() || branch.region == Region::blocked)
 		return {{}, 0, duration};
 	auto const mode{branch.current < 0 ? Mode::charging : Mode::discharge};
 	return {{mode, pack.series}, branch.current, duration};
@@ -192,9 +193,9 @@ void LowVoltageCircuit::account(double const seconds)
 			balance.sourceJ += energy;
 		else if (branch.kind == Kind::link)
 		{
-			balance.wireJ += branch.current * branch.current * branch.resistance * seconds;
+			balance.wireJ += branch.current * branch.current * branch.LinkOhms() * seconds;
 			auto const drop{Reading(branch.from).voltage - Reading(branch.to).voltage};
-			auto const loss{branch.region == Region::limited ? drop - branch.current * branch.resistance : branch.emf};
+			auto const loss{branch.region == Region::limited ? drop - branch.current * branch.LinkOhms() : branch.emf};
 			balance.chargerJ += loss * branch.current * seconds;
 		}
 		else
@@ -235,21 +236,13 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 			return false;
 		if (opened)
 			continue;
+		if (checkFuses(duration))
+			continue;
 		if ((rotary || !windings.empty()) && duration < trialSeconds)
 		{
 			trialSeconds = duration;
 			continue;
 		}
-		for (auto &branch : branches)
-		{
-			if (branch.fuseAmps > 0 && thevenin::AboveLimit(std::abs(branch.current), branch.fuseAmps))
-			{
-				branch.blown = true;
-				opened = true;
-			}
-		}
-		if (opened)
-			continue;
 		if (seconds == 0)
 			return true;
 		if (!advanceCompressor(duration) || !advanceRotary(duration) || !advanceLoads(duration) || !commitPacks(duration))
@@ -264,12 +257,14 @@ bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, un
 		if (InTransition())
 			switchingElapsed += duration;
 		account(duration);
+		auto const melted{advanceFuses(duration)};
 		if (duration <= 0 || seconds - duration == seconds)
 			return false;
 		seconds -= duration;
 		trialSeconds = prepareContacts(seconds);
 		prepareCompressor();
-		if (seconds == 0)
+		// If a fuse melted exactly at the end, settle the open circuit at zero time.
+		if (seconds == 0 && !melted)
 			return true;
 	}
 }

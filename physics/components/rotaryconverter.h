@@ -33,6 +33,9 @@ class RotaryConverter
 		double fullFieldAmps{}; // optional calibration at full excitation, zero if unknown
 	};
 
+	enum class ExcitationFault { none, regulatorLow, regulatorHigh, fieldLoss };
+	[[nodiscard]] ExcitationFault Excitation() const { return excitation; }
+
 	struct State
 	{
 		double speed{}; // rad/s
@@ -75,6 +78,7 @@ class RotaryConverter
 	[[nodiscard]] Port describe(double supply, double seconds) const;
 	[[nodiscard]] bool advance(Port const &port, double volts, double amps, double seconds, Energy &energy);
 
+	ExcitationFault excitation{ExcitationFault::none};
 	Config config;
 	State state;
 };

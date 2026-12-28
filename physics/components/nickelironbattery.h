@@ -74,6 +74,7 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 		double deliveredKwh{};
 		double receivedKwh{};
 		Point lastPoint;
+		bool cellShorted{}; // one cell bypassed in the series bank
 	};
 
 	[[nodiscard]] bool Initialize(double initialSoc);
@@ -97,6 +98,7 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 	[[nodiscard]] double TerminalVoltage() const { return state.lastPoint.voltage; }
 	[[nodiscard]] double Current() const { return state.lastPoint.current; }
 	[[nodiscard]] Trip TripReason() const { return state.trip; }
+	[[nodiscard]] bool CellShorted() const { return state.cellShorted; }
 	[[nodiscard]] Snapshot TakeSnapshot() const { return state; }
 	[[nodiscard]] bool RestoreSnapshot(Snapshot const &snapshot);
 
@@ -117,6 +119,7 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 	[[nodiscard]] double pulseEnergy(double current, double dt) const;
 	[[nodiscard]] double cellOcv(double chargeAh) const;
 	[[nodiscard]] double cellEmf(State const &cell) const;
+	[[nodiscard]] int activeCells() const { return config.cellCount - static_cast<int>(state.cellShorted); }
 	[[nodiscard]] double resistance() const;
 	enum class Limit { none, capacity, voltage, current };
 	[[nodiscard]] Limit limit(double current, double dt) const;

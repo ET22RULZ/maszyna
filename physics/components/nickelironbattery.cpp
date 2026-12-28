@@ -129,12 +129,12 @@ bool NickelIronBattery::Describe(Connection const connection, Source &source) co
 		return false;
 	if (connection.mode == Mode::isolated)
 		return true;
-	auto const emf{cellEmf(state.cell) * config.cellCount};
+	auto const emf{cellEmf(state.cell) * activeCells()};
 	if (!std::isfinite(emf) || emf <= 0)
 		return false;
 	source.noLoadVoltage = emf;
 	auto const upper{connection.mode == Mode::charging ? std::numeric_limits<double>::max() : emf};
-	source.segments.emplace_back(emf, resistance() * config.cellCount, 0.0, upper);
+	source.segments.emplace_back(emf, resistance() * activeCells(), 0.0, upper);
 	return true;
 }
 
@@ -190,7 +190,7 @@ double NickelIronBattery::pulseEnergy(double const current, double const dt) con
 		elapsed = time;
 	}
 	integral += (dt - elapsed) * meanValue(previous, cellOcv(end.chargeAh), rate * (dt - elapsed));
-	return (integral - drop * dt) * config.cellCount * current / 3.6e6;
+	return (integral - drop * dt) * activeCells() * current / 3.6e6;
 }
 
 // Each component moves monotonically for fixed current. Bound them individually to cover
@@ -235,11 +235,11 @@ bool NickelIronBattery::CanSupply(Connection const connection) const
 
 void NickelIronBattery::readPoint(Connection const connection, double const current, Point &point) const
 {
-	auto const voltage{(cellEmf(state.cell) - current * resistance()) * config.cellCount};
+	auto const voltage{(cellEmf(state.cell) - current * resistance()) * activeCells()};
 	point.current = current;
 	point.voltage = connection.mode == Mode::isolated ? 0 : voltage;
 	point.sections.resize(1);
-	point.sections.front() = {cellOcv(state.cell.chargeAh) * config.cellCount, voltage, current};
+	point.sections.front() = {cellOcv(state.cell.chargeAh) * activeCells(), voltage, current};
 }
 
 NickelIronBattery::Limit NickelIronBattery::pulse(double const current, double &time) const
@@ -312,7 +312,7 @@ double NickelIronBattery::heatLoss(State const &start, double const current, dou
 	auto const loss = [this, current, seconds](double volts, Branch const &branch) {
 		return config.thermal.PolarizationLoss(volts, current, resistanceFactor * branch.resistance, branch.seconds, seconds);
 	};
-	return config.cellCount * (current * current * resistance() + loss(start.fastVoltage, rc.fast) + loss(start.slowVoltage, rc.slow));
+	return activeCells() * (current * current * resistance() + loss(start.fastVoltage, rc.fast) + loss(start.slowVoltage, rc.slow));
 }
 
 bool NickelIronBattery::advanceTemperature(Result const &result, double const dt)
@@ -381,6 +381,8 @@ bool NickelIronBattery::ResetProtection()
 bool NickelIronBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const &cell{snapshot.cell};
+	if (snapshot.cellShorted && (dischargeProtection != DischargeProtection::external || config.cellCount <= 1))
+		return false;
 	if (!ready || snapshot.cellCount != config.cellCount || snapshot.capacityAh != config.capacityAh)
 		return false;
 	auto const capacity{config.capacityAh * snapshot.condition.capacitySOH};

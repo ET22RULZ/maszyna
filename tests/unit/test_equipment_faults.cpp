@@ -54,3 +54,28 @@ TEST_CASE("equipment faults: the fault of the camshaft holds the steps of the co
 	CHECK(loco->CtrlDelay == doctest::Approx(delay));
 	CHECK(loco->CtrlDownDelay == doctest::Approx(downdelay));
 }
+
+TEST_CASE("LV faults: the vehicle converter fault transfers control loads to the battery")
+{
+	using Bus = physics::LowVoltageBus;
+	test::vehicle loco{test::definition::fiz("4e_v1/4e")};
+	auto &supply{loco->lowVoltage};
+	auto &net{supply.Circuit()};
+	supply.SetBatteryOnForTest(true);
+	auto const battery{net.AddSource(Bus::battery, 100, 0.1).value()};
+	auto const generator{net.AddSource(Bus::converter, 110, 0.1).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.Connect(Bus::converter, Bus::control, 0.1));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 10, 50));
+	loco->UpdateBatteryVoltage(0.1);
+	REQUIRE(net.Current(battery) < 0);
+	loco->SetEquipmentFaults(EquipmentFault::converter);
+	loco->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(generator) == 0);
+	CHECK(net.Current(battery) == doctest::Approx(10));
+	CHECK(supply.Meters().fault);
+	loco->SetEquipmentFaults({});
+	loco->UpdateBatteryVoltage(0.1);
+	CHECK(net.Current(battery) < 0);
+	CHECK_FALSE(supply.Meters().fault);
+}

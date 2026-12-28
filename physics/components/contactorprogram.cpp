@@ -199,6 +199,6 @@ Contactor::Trial LowVoltageCircuit::evaluate(Winding const &coil, double const s
 {
 	auto const &branch{branches[coil.branch]};
 	auto const volts{Reading(branch.from).voltage};
-	return coil.model.Evaluate(branch.enabled && !branch.blown && volts > 0, volts, seconds, coil.switchIn);
+	return coil.model.Evaluate(branch.Available() && volts > 0, volts, seconds, coil.switchIn, branch.faults.welded);
 }
 } // namespace physics

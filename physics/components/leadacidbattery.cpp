@@ -142,7 +142,7 @@ bool LeadAcidBattery::ValidConnection(Connection const connection) const
 	switch (connection.mode)
 	{
 	case Mode::isolated: return series == 0;
-	case Mode::discharge: return series > 0 && count % series == 0;
+	case Mode::discharge: return series > 0 && count % series == 0 && (!state.cellShorted || series == count);
 	case Mode::charging: return series == count;
 	default: return false;
 	}
@@ -160,11 +160,26 @@ double LeadAcidBattery::emf(SectionState const &section) const
 	return config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / capacityAh()) - section.polarizationVoltage;
 }
 
+// The auxiliary bank is a single series string. Its first section loses one
+// cell. Polarization and charge state remain normalized to the original section.
+double LeadAcidBattery::sectionFraction(std::size_t const index) const
+{
+	return state.cellShorted && index == 0 ? 1 - 1.0 / config.cellsPerSection : 1.0;
+}
+
+double LeadAcidBattery::stringResistance(int const series) const
+{
+	auto const perCell{config.cellOhmicResistance * resistanceFactor()};
+	if (state.cellShorted)
+		return perCell * (static_cast<double>(config.cellsPerSection) * series - 1);
+	return perCell * config.cellsPerSection * series;
+}
+
 double LeadAcidBattery::stringEmf(int const first, int const count) const
 {
 	double voltage{};
 	for (int i = first; i < first + count; ++i)
-		voltage += emf(state.sections[i]);
+		voltage += emf(state.sections[i]) * sectionFraction(i);
 	return voltage;
 }
 
@@ -213,7 +228,7 @@ bool LeadAcidBattery::Describe(Connection const connection, Source &source) cons
 		return true;
 
 	auto const series{connection.sectionsInSeries};
-	auto const resistance{config.cellOhmicResistance * resistanceFactor() * config.cellsPerSection * series};
+	auto const resistance{stringResistance(series)};
 	if (!std::isfinite(resistance) || resistance <= 0)
 		return false;
 	source.segments.reserve(state.sections.size());
@@ -244,7 +259,8 @@ void LeadAcidBattery::readIdle(Connection const connection, Point &point) const
 	{
 		auto const &section{state.sections[i]};
 		auto const open{config.cellsPerSection * thevenin::CellOcv(config.ocv, section.chargeAh / capacityAh())};
-		point.sections[i] = {open, open - section.polarizationVoltage, 0};
+		auto const fraction{sectionFraction(i)};
+		point.sections[i] = {open * fraction, (open - section.polarizationVoltage) * fraction, 0};
 		voltage += point.sections[i].terminalVoltage;
 		++inString;
 		if (inString == connection.sectionsInSeries)
@@ -290,7 +306,7 @@ bool LeadAcidBattery::resolvePoint(Input const &input, Result &result) const
 		{
 			auto &reading{point.sections[first + k]};
 			reading.current = current;
-			reading.terminalVoltage -= current * resistance;
+			reading.terminalVoltage -= current * resistance * sectionFraction(first + k);
 		}
 	}
 	return thevenin::ValidPoint(point) && std::abs(total - input.current) <= 1e-8 * std::max(1.0, std::abs(input.current));
@@ -342,7 +358,7 @@ LeadAcidBattery::Limits LeadAcidBattery::CurrentLimits(Connection const connecti
 
 	// The strongest string may reach its limit before the weaker ones start conducting.
 	auto const series{connection.sectionsInSeries};
-	auto const resistance{config.cellOhmicResistance * resistanceFactor() * config.cellsPerSection * series};
+	auto const resistance{stringResistance(series)};
 	double minimumVoltage{};
 	for (int first = 0; first < SectionCount(); first += series)
 	{
@@ -431,11 +447,12 @@ bool LeadAcidBattery::advanceTemperature(Result const &result, double const dt)
 	{
 		auto const amps{result.point.sections[i].current};
 		auto const volts{state.sections[i].polarizationVoltage};
-		heating += amps * amps * ohms + config.thermal.PolarizationLoss(volts, amps, branch, config.timeConstant, time);
+		auto const loss{amps * amps * ohms + config.thermal.PolarizationLoss(volts, amps, branch, config.timeConstant, time)};
+		heating += sectionFraction(i) * loss;
 		if (time < dt)
 		{
 			auto const end{polarization(config, volts, amps, time, factor)};
-			idle += config.thermal.PolarizationLoss(end, 0, branch, config.timeConstant, dt - time);
+			idle += sectionFraction(i) * config.thermal.PolarizationLoss(end, 0, branch, config.timeConstant, dt - time);
 		}
 	}
 	auto condition{state.condition};
@@ -517,6 +534,8 @@ bool LeadAcidBattery::ResetProtection()
 bool LeadAcidBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const count{state.sections.size()};
+	if (snapshot.cellShorted && (hasRelay() || (count == 1 && config.cellsPerSection == 1)))
+		return false;
 	auto const &condition{snapshot.condition};
 	auto const capacity{config.capacityAh * condition.capacitySOH};
 	auto const resistance{condition.ResistanceFactor(config.resistanceTemperatureSlope) * config.cellOhmicResistance};

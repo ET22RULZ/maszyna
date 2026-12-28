@@ -121,7 +121,7 @@ bool LowVoltageCircuit::advanceCompressor(double const duration)
 	// The check valve prevents the tank from driving the stopped piston backwards.
 	auto const before{state.pressure};
 	auto const torque{c.friction + atmosphere * c.displacement * std::log1p(state.pressure) / c.efficiency};
-	auto const acceleration{(c.motorConstant * Current(state.motor) - torque) / c.inertia};
+	auto const acceleration{(c.motorConstant * branches[state.motor].UsefulCurrent() - torque) / c.inertia};
 	auto const next{std::max(0.0, state.speed + duration * acceleration)};
 	auto turning{duration};
 	if (next == 0)

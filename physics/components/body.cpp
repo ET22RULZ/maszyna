@@ -1529,6 +1529,8 @@ void physics::Vehicle::SetEquipmentFaults(EquipmentFaultSet const Faults)
 	{
 		initialCtrlDelay -= faultoffset;
 	}
+	if (lowVoltage.HasCircuit())
+		lowVoltage.Circuit().SetConverterOutage(Faults.HasAll(EquipmentFault::converter));
 	if (Faults.HasAll(EquipmentFault::converter) && converter.config.start != start_t::disabled) // blokada przetwornicy
 	{
 		converter.Overload();

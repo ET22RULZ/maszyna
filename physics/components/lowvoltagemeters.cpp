@@ -61,7 +61,8 @@ LowVoltageMeters LowVoltageCircuit::ReadMeters(bool const batteryOn) const
 		auto const &source{branches[pack.branch]};
 		result.batteryCurrent += source.current;
 		batteryFuse |= source.blown;
-		packConnected |= source.enabled && !source.blown;
+		packConnected |= source.Available();
+		result.fault |= CellShorted(pack.branch);
 		if (source.region == Region::blocked)
 			result.protection = 1;
 	}
@@ -89,12 +90,16 @@ LowVoltageMeters LowVoltageCircuit::ReadMeters(bool const batteryOn) const
 	if (batteryFuse)
 		result.protection = 2;
 	result.fuseBlown = std::ranges::any_of(branches, &Branch::blown);
-	result.fault = result.fuseBlown || result.relayTripped || result.relayFailed || result.protection != 0;
+	result.fault |= result.fuseBlown || result.relayTripped || result.relayFailed || result.protection != 0;
+	result.fault |= std::ranges::any_of(branches, [](Branch const &branch) {
+		return branch.faults.Active() || branch.outage;
+	});
 
 	if (rotary)
 	{
 		auto const &machine{rotary->model};
 		auto const &config{machine.Definition()};
+		result.fault |= machine.Excitation() != RotaryConverter::ExcitationFault::none;
 		result.rpm = machine.Speed() * 30 / std::numbers::pi;
 		result.fieldPercent = 100 * machine.Field();
 		result.fieldCalibrated = config.fullFieldAmps > 0;

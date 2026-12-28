@@ -832,6 +832,41 @@ debug_panel::render_section_eventqueue() {
     return true;
 }
 
+namespace {
+void showLowVoltageFaults(physics::LowVoltageCircuit const &circuit, auto &output)
+{
+    using enum physics::RotaryConverter::ExcitationFault;
+    if (auto const *machine = circuit.Rotary()) {
+        switch (machine->Excitation()) {
+        case none: break;
+        case regulatorLow: output.emplace_back(STR("Regulator stuck low"), Global.UITextColor); break;
+        case regulatorHigh: output.emplace_back(STR("Regulator stuck high"), Global.UITextColor); break;
+        case fieldLoss: output.emplace_back(STR("Generator field lost"), Global.UITextColor); break;
+        }
+    }
+    for (std::size_t id = 0; id < circuit.BranchCount(); ++id) {
+        auto const &faults{circuit.FaultsAt(id)};
+        auto const show = [id, &output](std::string_view message) {
+            output.emplace_back(std::format("LV #{}  {}", id, message), Global.UITextColor);
+        };
+        if (circuit.CellShorted(id))
+            show(STR("Shorted cell"));
+        if (faults.open)
+            show(STR("Open circuit"));
+        if (faults.welded)
+            show(STR("Welded contactor"));
+        if (faults.extraOhms > 0)
+            show(std::format("{} +{:.4f} Ω", STR("Connection"), faults.extraOhms));
+        if (faults.shortOhms > 0)
+            show(std::format("{} {:.4f} Ω", STR("Load short"), faults.shortOhms));
+        if (circuit.FuseBlown(id))
+            show(STR("LV fuse blown"));
+        else if (circuit.FuseHeat(id) >= 0.5)
+            show(std::format("{} {:.1f}%", STR("Fuse heat"), circuit.FuseHeat(id) * 100));
+    }
+}
+} // namespace
+
 void
 debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
 
@@ -946,8 +981,9 @@ debug_panel::update_section_vehicle( std::vector<text_line> &Output ) {
                                         STR("Converter bus"), meters.converterVoltage, meters.converterCurrent), Global.UITextColor);
         if (!meters.valid)
             Output.emplace_back(STR("LV readings unavailable or stale"), Global.UITextColor);
-        if (meters.fuseBlown)
-            Output.emplace_back(STR("LV fuse blown"), Global.UITextColor);
+        showLowVoltageFaults(circuit, Output);
+        if (physics.equipmentFaults.HasAll(EquipmentFault::converter))
+            Output.emplace_back(STR("Converter outage"), Global.UITextColor);
         if (meters.protection == 1)
             Output.emplace_back(STR("Battery limit reached"), Global.UITextColor);
         if (circuit.Rotary()) {

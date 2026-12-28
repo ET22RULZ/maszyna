@@ -128,7 +128,7 @@ bool LowVoltageCircuit::prepareRelay(double &duration)
 	auto &state{charger->state};
 	auto &coil{branches[*state.bac]};
 	auto const &source{branches[state.converter]};
-	auto const available{source.enabled && !source.blown};
+	auto const available{source.Available()};
 	auto const closed{ContactorAt(*state.bac).Closed()};
 	if (!closed && !coil.enabled)
 	{
