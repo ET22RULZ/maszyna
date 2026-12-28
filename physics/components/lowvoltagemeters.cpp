@@ -57,11 +57,14 @@ LowVoltageMeters LowVoltageCircuit::ReadMeters(bool const batteryOn) const
 	bool batteryFuse{};
 	for (auto const &pack : packs)
 	{
-		std::visit([&bank, &pack](auto const &model) { bank.add(model, pack.series); }, pack.model);
 		auto const &source{branches[pack.branch]};
-		result.batteryCurrent += source.current;
+		if (source.from == Bus::battery)
+		{
+			std::visit([&bank, &pack](auto const &model) { bank.add(model, pack.series); }, pack.model);
+			result.batteryCurrent += source.current;
+			packConnected |= source.Available();
+		}
 		batteryFuse |= source.blown;
-		packConnected |= source.Available();
 		result.fault |= CellShorted(pack.branch);
 		if (source.region == Region::blocked)
 			result.protection = 1;
@@ -95,18 +98,20 @@ LowVoltageMeters LowVoltageCircuit::ReadMeters(bool const batteryOn) const
 		return branch.faults.Active() || branch.outage;
 	});
 
-	if (rotary)
+	for (auto const &drive : machines)
 	{
-		auto const &machine{rotary->model};
+		auto const &machine{drive.model};
 		auto const &config{machine.Definition()};
 		result.fault |= machine.Excitation() != RotaryConverter::ExcitationFault::none;
+		auto const &port{drive.port};
+		auto const speed{port.SpeedAt(Current(drive.branch))};
+		result.inputCurrent += std::max(0.0, (port.motorVoltage - config.motorConstant * speed) / config.motorResistance);
+		if (&drive != &machines.front())
+			continue;
 		result.rpm = machine.Speed() * 30 / std::numbers::pi;
 		result.fieldPercent = 100 * machine.Field();
 		result.fieldCalibrated = config.fullFieldAmps > 0;
 		result.fieldCurrent = config.fullFieldAmps * machine.Field();
-		auto const &port{rotary->port};
-		auto const speed{port.SpeedAt(Current(rotary->branch))};
-		result.inputCurrent = std::max(0.0, (port.motorVoltage - config.motorConstant * speed) / config.motorResistance);
 	}
 	return result;
 }

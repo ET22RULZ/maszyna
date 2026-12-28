@@ -17,11 +17,10 @@ namespace physics
 {
 
 // One fixed series string. The circuit sees a single section. Discharge current is positive.
-template <>
-class StorageModel<StorageTechnology::nickelIron> : public StoragePort
+class AlkalineBattery : public StoragePort
 {
   public:
-	explicit StorageModel(DischargeProtection protection = DischargeProtection::external) : dischargeProtection{protection} {}
+	explicit AlkalineBattery(DischargeProtection protection = DischargeProtection::external) : dischargeProtection{protection} {}
 
 	struct Branch
 	{
@@ -128,6 +127,20 @@ class StorageModel<StorageTechnology::nickelIron> : public StoragePort
 	void readPoint(Connection connection, double current, Point &point) const;
 };
 
+// Separate chemistries and saved states, sharing the two-RC equations.
+// Each definition supplies its own OCV, charge acceptance, losses and time constants.
+template <StorageTechnology Kind>
+    requires (Kind == StorageTechnology::nickelIron || Kind == StorageTechnology::nickelCadmium)
+class StorageModel<Kind> : public AlkalineBattery
+{
+  public:
+	using AlkalineBattery::AlkalineBattery;
+	struct Snapshot : AlkalineBattery::Snapshot {};
+	[[nodiscard]] Snapshot TakeSnapshot() const { return {AlkalineBattery::TakeSnapshot()}; }
+	[[nodiscard]] bool RestoreSnapshot(Snapshot const &saved) { return AlkalineBattery::RestoreSnapshot(saved); }
+};
+
+using NickelCadmiumBattery = StorageModel<StorageTechnology::nickelCadmium>;
 using NickelIronBattery = StorageModel<StorageTechnology::nickelIron>;
 
 } // namespace physics

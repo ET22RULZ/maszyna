@@ -1051,6 +1051,7 @@ set(CORE_SOURCES
 "physics/components/lowvoltagefaults.cpp"
 "physics/components/lowvoltagemeters.cpp"
 "physics/components/lowvoltagesolver.cpp"
+"physics/components/lowvoltagesources.cpp"
 "physics/components/batterycondition.cpp"
 "physics/components/leadacidbattery.cpp"
 "physics/components/nickelironbattery.cpp"

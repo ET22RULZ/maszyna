@@ -1405,3 +1405,214 @@ TEST_CASE("LV fuse: compressor inrush survives and a shorted motor trips without
 		CHECK_FALSE(net.ContactorAt(pump.contactor).Closed());
 	}
 }
+
+TEST_CASE("LV fleet: NiCd has its own state and an independent starter string")
+{
+	using NiCd = physics::AuxiliaryBatteryFor<physics::StorageTechnology::nickelCadmium>;
+	static_assert(!std::same_as<NiCd::Snapshot, Nickel::Snapshot>);
+	NiCd pack;
+	auto &c{pack.config};
+	c.cellCount = 20;
+	c.capacityAh = 80;
+	c.ocv = {{0, 1.1}, {0.5, 1.3}, {1, 1.4}};
+	c.cellOhmicResistance = 0.001;
+	c.discharge = {{0.0002, 1}, {0.0003, 10}};
+	c.charge = {{0.0004, 2}, {0.0005, 20}};
+	c.peakCurrent = 300;
+	c.chargeCurrent = 40;
+	c.minCellVoltage = 0.9;
+	c.maxCellVoltage = 1.7;
+	c.efficiencyEmpty = 0.95;
+	c.efficiencyFull = 0.7;
+	REQUIRE(pack.Initialize(0.5));
+	Circuit net;
+	auto const main{net.AddBattery(lead()).value()};
+	auto const id{net.AddBattery(Bus::starter, pack).value()};
+	auto const motor{net.AddStarter(Bus::starter, 0.18).value()};
+	CHECK_FALSE(net.AddStarter(Bus::battery, 1));
+	CHECK_FALSE(net.SetEnabled(motor, true));
+	CHECK(net.Crank(1, 50, 0) == 0);
+	REQUIRE(net.Update(true, 0.01));
+	auto const &bank{std::get<NiCd>(net.BatteryAt(id))};
+	CHECK(net.Current(main) == 0);
+	CHECK(net.Current(id) == Approx(120));
+	CHECK(net.Current(motor) == Approx(120));
+	CHECK(net.ReadMeters(true).batteryCurrent == 0);
+	CHECK(net.ReadMeters(true).capacityAh == Approx(30));
+	CHECK(bank.StateOfCharge() == Approx(0.5 - 1.2 / (80 * 3600)).epsilon(1e-10));
+	CHECK(net.Crank(1, 50, 10) == Approx(120));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(motor) < 100);
+	net.StopCranking();
+	REQUIRE(net.SetCellShorted(id, true));
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(motor) == 0);
+	CHECK(net.Reading(Bus::starter).voltage < 25);
+	CHECK(net.Reading(Bus::battery).voltage == Approx(100));
+	auto const before{bank.StateOfCharge()};
+	REQUIRE(net.AddSource(Bus::starter, 27, 0.1));
+	REQUIRE(net.Update(true, 0.1));
+	CHECK(bank.StateOfCharge() > before);
+}
+
+TEST_CASE("LV fleet: one store supplies cranking and control simultaneously")
+{
+	Circuit net;
+	auto const id{net.AddBattery(lead()).value()};
+	auto const starter{net.AddStarter(Bus::battery, 2, 60).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(net.AddCurrentLoad(Bus::control, 10, 70));
+	CHECK(net.Crank(1, 50, 0) == 0);
+	REQUIRE(net.Update(true, 0.01));
+	auto const amps{net.Current(starter)};
+	CHECK(amps == Approx((100 - 2 - 0.1 * 10) / 2.1));
+	CHECK(net.Current(id) == Approx(amps + 10));
+	auto const &battery{std::get<Lead>(net.BatteryAt(id))};
+	CHECK(battery.StateOfCharge() == Approx(0.5 - (amps + 10) * 0.01 / (60 * 3600)).epsilon(1e-10));
+	REQUIRE(net.BlowFuse(starter));
+	CHECK(net.Crank(1, 50, 0) == 0);
+	REQUIRE(net.Update(true, 0.01));
+	CHECK(net.Current(id) == Approx(10));
+}
+
+TEST_CASE("LV fleet: shaft and static supplies have separate input powers and block reverse current")
+{
+	using enum Circuit::DriveType;
+	Circuit net;
+	CHECK_FALSE(net.AddSupply(Bus::control, {diesel, 28, 0.1, 10, 1.1, 100, 500}));
+	CHECK_FALSE(net.AddSupply(Bus::control, {axle, 28, 0.1, 10, 1, 100, 100}));
+	CHECK_FALSE(net.SetInputs({-1, 0, 0}));
+	auto const alternator{net.AddSupply(Bus::control, {diesel, 28, 0.1, 20, 0.8, 100, 500}).value()};
+	auto const dynamo{net.AddSupply(Bus::auxiliary, {axle, 28, 0.1, 10, 0.7, 100, 300}).value()};
+	auto const converter{net.AddSupply(Bus::converter, {staticConverter, 110, 0.1, 40, 0.9, 1500, 2000}).value()};
+	REQUIRE(net.AddLoad(Bus::control, 2.7));
+	REQUIRE(net.AddLoad(Bus::auxiliary, 1.3));
+	REQUIRE(net.AddLoad(Bus::converter, 10.9));
+	CHECK_FALSE(net.LimitSource(dynamo, 100));
+	CHECK_FALSE(net.SetSource(alternator, 1, 1));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.LastBalance().sourceJ == 0);
+	REQUIRE(net.SetInputs({500, -200, 3000}));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(alternator) == Approx(10));
+	CHECK(net.Current(dynamo) == Approx(10));
+	CHECK(net.Current(converter) == Approx(10));
+	auto const &balance{net.LastBalance()};
+	CHECK(balance.dieselInputJ == Approx(270 / 0.8));
+	CHECK(balance.axleInputJ == Approx(130 / 0.7));
+	CHECK(balance.lineInputJ == Approx(1090 / 0.9));
+	CHECK(balance.axleInputJ + balance.dieselInputJ + balance.lineInputJ == Approx(balance.loadJ + balance.conversionLossJ));
+	REQUIRE(net.SetInputs({0, 500, 1400}));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(dynamo) == Approx(10));
+	CHECK(net.Current(converter) == 0);
+	REQUIRE(net.AddSource(Bus::auxiliary, 36, 0.1));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(dynamo) == 0);
+}
+
+TEST_CASE("LV fleet: DC/DC draws its input from the local bus and accounts for losses only once")
+{
+	Circuit net;
+	Circuit::SupplyConfig const dc{Circuit::DriveType::dcDc, 25, 0.1, 15, 0.8, 60, 85, Bus::control};
+	CHECK_FALSE(net.AddSupply(Bus::control, dc));
+	auto const supply{net.AddSupply(Bus::electronics, dc).value()};
+	auto const feeder{net.AddSource(Bus::control, 100, 0.1).value()};
+	REQUIRE(net.AddLoad(Bus::electronics, 2.4));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(supply) == Approx(10));
+	CHECK(net.LastBalance().sourceJ == Approx(300));
+	CHECK(net.LastBalance().conversionLossJ == Approx(60));
+	CHECK(net.LastBalance().loadJ == Approx(300));
+	CHECK(net.Reading(Bus::control).loadCurrent == Approx(net.Current(feeder)));
+	REQUIRE(net.SetFaults(supply, {.open = true}));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Current(feeder) == 0);
+	REQUIRE(net.SetFaults(supply, {}));
+	REQUIRE(net.SetEnabled(feeder, false));
+	REQUIRE(net.Update(true, 1));
+	CHECK(net.Reading(Bus::electronics).voltage == 0);
+}
+
+TEST_CASE("LV fleet: a three-car train carries load, reverses flow and trips a remote fuse in the same step")
+{
+	Circuit a;
+	Circuit b;
+	Circuit c;
+	auto const generator{a.AddSource(Bus::control, 100, 0.1).value()};
+	auto const load{c.AddLoad(Bus::control, 9.7, 5).value()};
+	std::array units{Circuit::Unit{&a, true}, Circuit::Unit{&b, false}, Circuit::Unit{&c, false}};
+	std::array wires{Circuit::Cable{0, 1, Bus::control, 0.1}, Circuit::Cable{1, 2, Bus::control, 0.1}};
+	auto const meltTime{std::log(4.0 / 3.0)};
+	REQUIRE(c.SetFuseI2t(load, 25));
+	REQUIRE(Circuit::UpdateConsist(units, wires, 0.1));
+	CHECK(wires[0].current == Approx(10));
+	CHECK(wires[1].current == Approx(10));
+	CHECK(b.Reading(Bus::control).voltage == Approx(98));
+	CHECK(c.Reading(Bus::control).voltage == Approx(97));
+	CHECK(a.LastBalance().exportedJ + b.LastBalance().exportedJ + c.LastBalance().exportedJ == Approx(2));
+	REQUIRE(Circuit::UpdateConsist(units, wires, 0.3));
+	CHECK(c.FuseBlown(load));
+	CHECK(wires[0].current == 0);
+	CHECK(a.LastBalance().sourceJ == Approx(990 * (meltTime - 0.1)));
+	CHECK(c.LastBalance().loadJ == Approx(970 * (meltTime - 0.1)));
+	REQUIRE(a.SetEnabled(generator, false));
+	REQUIRE(a.AddLoad(Bus::control, 9.7));
+	REQUIRE(c.AddSource(Bus::control, 100, 0.1));
+	REQUIRE(Circuit::UpdateConsist(units, wires, 0.1));
+	CHECK(wires[0].current == Approx(-10));
+	CHECK(wires[1].current == Approx(-10));
+	REQUIRE(Circuit::UpdateConsist(units, std::span{wires}.first(1), 0.1));
+	CHECK(a.Reading(Bus::control).voltage == 0);
+	CHECK(c.Reading(Bus::control).voltage == Approx(100));
+}
+
+TEST_CASE("LV fleet: invalid wiring and a failed joint solve cannot advance a store or publish trial current")
+{
+	Circuit a;
+	Circuit b;
+	auto const id{a.AddBattery(lead()).value()};
+	REQUIRE(a.Connect(Bus::battery, Bus::control, 0.1));
+	REQUIRE(b.AddPowerLoad(Bus::control, 500, 70));
+	std::array units{Circuit::Unit{&a, true}, Circuit::Unit{&b, true}};
+	std::array wires{Circuit::Cable{0, 1, Bus::control, 0.1, 123}};
+	CHECK_FALSE(Circuit::UpdateConsist(units, wires, 1, 1));
+	CHECK(wires[0].current == 123);
+	CHECK(std::get<Lead>(a.BatteryAt(id)).StateOfCharge() == 0.5);
+	REQUIRE(Circuit::UpdateConsist(units, wires, 1));
+	CHECK(wires[0].current > 5);
+	CHECK(std::get<Lead>(a.BatteryAt(id)).StateOfCharge() < 0.5);
+	wires[0].ohms = 0;
+	CHECK_FALSE(Circuit::UpdateConsist(units, wires, 1));
+	units[1] = units[0];
+	CHECK_FALSE(Circuit::UpdateConsist(units, {}, 1));
+}
+
+TEST_CASE("LV fleet: a weak DC/DC primary settles below regulation without switching between full power and zero")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 100, 20));
+	REQUIRE(net.AddSupply(Bus::electronics, {Circuit::DriveType::dcDc, 25, 0.1, 15, 0.8, 60, 85, Bus::control}));
+	REQUIRE(net.AddLoad(Bus::electronics, 2.4));
+	REQUIRE(net.Update(true, 1));
+	auto const input{net.Reading(Bus::control).voltage};
+	auto const output{net.Reading(Bus::electronics).voltage};
+	CHECK(input > 60);
+	CHECK(input < 85);
+	CHECK(output == Approx((input - 60) * 2.4 / 2.5));
+	CHECK(net.LastBalance().sourceJ == Approx(input * (100 - input) / 20));
+	CHECK(net.LastBalance().loadJ == Approx(net.LastBalance().sourceJ));
+}
+
+TEST_CASE("LV fleet: current-limited DC/DC finds the higher primary voltage near maximum transfer")
+{
+	Circuit net;
+	REQUIRE(net.AddSource(Bus::control, 120, 30));
+	REQUIRE(net.AddSupply(Bus::electronics, {Circuit::DriveType::dcDc, 25, 0.1, 15, 0.8, 60, 85, Bus::control}));
+	REQUIRE(net.AddLoad(Bus::electronics, 0.4));
+	REQUIRE(net.Update(true, 1));
+	// 112.5 W at the primary gives two roots, 45 V and 75 V. Only 75 V is above cut-in.
+	CHECK(net.Reading(Bus::control).voltage == Approx(75));
+	CHECK(net.Reading(Bus::electronics).voltage == Approx(6));
+	CHECK(net.LastBalance().sourceJ == Approx(112.5));
+}

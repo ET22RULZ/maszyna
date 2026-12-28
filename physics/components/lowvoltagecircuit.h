@@ -30,7 +30,8 @@ class LowVoltageCircuit
   public:
 	using Bus = LowVoltageBus;
 	using BranchId = std::size_t;
-	using Battery = std::variant<AuxiliaryBattery, AuxiliaryBatteryFor<StorageTechnology::nickelIron>>;
+	using Battery = std::variant<AuxiliaryBattery, AuxiliaryBatteryFor<StorageTechnology::nickelIron>,
+	                             AuxiliaryBatteryFor<StorageTechnology::nickelCadmium>>;
 
 	struct SwitchEvent
 	{
@@ -73,6 +74,12 @@ class LowVoltageCircuit
 	struct Balance
 	{
 		RotaryConverter::Energy rotary;
+		double lineInputJ{}; // static converters, excluding rotary.inputJ
+		double dieselInputJ{}; // mechanical energy
+		double axleInputJ{};
+		double conversionLossJ{}; // includes local DC/DC conversion
+		double seconds{};
+		double exportedJ{}; // signed energy at the local cable terminals
 		double sourceJ{}; // external sources at their terminals
 		double batteryJ{}; // positive on discharge
 		double loadJ{};
@@ -110,8 +117,40 @@ class LowVoltageCircuit
 	// The output switch is independent of the motor supply, including during rundown.
 	[[nodiscard]] std::optional<BranchId> AddRotaryConverter(RotaryConverter::Config const &config, double fuseAmps = 0);
 	[[nodiscard]] bool SetRotarySupply(double volts);
-	[[nodiscard]] RotaryConverter const *Rotary() const { return rotary ? &rotary->model : nullptr; }
+	[[nodiscard]] RotaryConverter const *Rotary() const { return machines.empty() ? nullptr : &machines.front().model; }
 	[[nodiscard]] bool RestoreRotary(RotaryConverter::State const &saved);
+
+	[[nodiscard]] RotaryConverter const *RotaryAt(BranchId id) const;
+	[[nodiscard]] bool SetRotarySupply(BranchId id, double volts);
+	[[nodiscard]] bool SetExcitationFault(BranchId id, RotaryConverter::ExcitationFault fault);
+
+	enum class DriveType { diesel, axle, staticConverter, dcDc };
+	struct SupplyConfig
+	{
+		DriveType drive{};
+		double volts{}; // regulated open-circuit output
+		double ohms{};
+		double amps{};
+		double efficiency{};
+		double cutIn{}; // engine/axle rpm or input volts
+		double ratedInput{};
+		Bus input{Bus::battery}; // local DC/DC only
+	};
+	struct Inputs
+	{
+		double dieselRpm{};
+		double axleRpm{};
+		double lineVolts{};
+	};
+	[[nodiscard]] std::optional<BranchId> AddSupply(Bus output, SupplyConfig const &config, double fuseAmps = 0);
+	[[nodiscard]] bool SetInputs(Inputs values);
+	[[nodiscard]] bool UsesLine() const;
+
+	// Armature resistance excludes the resistance already modelled by the pack and its leads.
+	[[nodiscard]] std::optional<BranchId> AddStarter(Bus bus, double ohms, double fuseAmps = 0);
+	[[nodiscard]] bool HasStarter() const { return starter.has_value(); }
+	void StopCranking();
+	[[nodiscard]] double Crank(double flux, double saturationAmps, double radiansPerSecond);
 
 	enum class Isolation { reverseCurrentRelay, diode, electronic };
 	struct ChargerConfig
@@ -203,6 +242,7 @@ class LowVoltageCircuit
 
 	// The circuit owns the initialized pack. All its sections form one series string.
 	[[nodiscard]] std::optional<BranchId> AddBattery(Battery battery, double fuseAmps = 0);
+	[[nodiscard]] std::optional<BranchId> AddBattery(Bus bus, Battery battery, double fuseAmps = 0);
 	[[nodiscard]] Battery const &BatteryAt(BranchId id) const;
 	// Below the knee the load becomes resistive, with no current at zero voltage.
 	[[nodiscard]] std::optional<BranchId> AddCurrentLoad(Bus bus, double amps, double kneeVoltage, double fuseAmps = 0);
@@ -237,6 +277,21 @@ class LowVoltageCircuit
 
 	// Opening the disconnect breaks links to the battery bus. Local terminal loads stay connected.
 	bool Update(bool batteryOn, double seconds = 0, std::span<SwitchEvent const> events = {}, unsigned iterationLimit = 64);
+	struct Unit
+	{
+		LowVoltageCircuit *circuit{};
+		bool batteryOn{};
+	};
+	struct Cable
+	{
+		std::size_t first{};
+		std::size_t second{};
+		Bus bus{Bus::control};
+		double ohms{}; // both ends and return
+		double current{}; // positive first to second
+	};
+	[[nodiscard]] static bool UpdateConsist(std::span<Unit const> units, std::span<Cable> cables, double seconds,
+	                                       unsigned iterationLimit = 64);
 	[[nodiscard]] LowVoltageMeters ReadMeters(bool batteryOn) const;
 	[[nodiscard]] Balance const &LastBalance() const { return balance; }
 	[[nodiscard]] bool Empty() const { return branches.empty(); }
@@ -271,11 +326,13 @@ class LowVoltageCircuit
 		bool oneWay{}; // link with forward drop in emf
 		Faults faults{};
 		bool outage{};
+		bool driven{}; // internally computed EMF
+		bool unpowered{};
 		double fuseTime{}; // cooling time constant, zero for instantaneous protection
 		double heat{};
 		[[nodiscard]] double LinkOhms() const { return resistance + faults.extraOhms; }
 		[[nodiscard]] double UsefulCurrent() const { return faults.shortOhms > 0 ? 0.0 : current; }
-		[[nodiscard]] bool Available() const { return enabled && !blown && !faults.open && !outage; }
+		[[nodiscard]] bool Available() const { return enabled && !blown && !faults.open && !outage && !unpowered; }
 		[[nodiscard]] double TimeToMelt() const;
 
 		[[nodiscard]] double Conductance(double volts) const;
@@ -313,8 +370,31 @@ class LowVoltageCircuit
 		double supply{};
 		RotaryConverter::Port port{};
 	};
-	std::optional<Machine> rotary;
-	[[nodiscard]] bool settleSources(bool batteryOn, unsigned iterationLimit);
+	std::vector<Machine> machines;
+	struct Starter
+	{
+		BranchId branch;
+		double backEmf{};
+		double saturationAmps{};
+		[[nodiscard]] double current(double volts, double ohms) const;
+	};
+	std::optional<Starter> starter;
+	struct Supply
+	{
+		SupplyConfig config;
+		BranchId branch;
+		double inputSiemens{};
+		double low{};
+		double high{};
+		[[nodiscard]] double emf(double input) const;
+	};
+	std::vector<Supply> supplies;
+	Inputs inputs;
+	void prepareSources();
+	[[nodiscard]] bool isolateDrives();
+	[[nodiscard]] bool setConversionVoltage();
+	[[nodiscard]] bool updateConversion();
+	void accountSupplies(double seconds);
 	[[nodiscard]] bool advanceRotary(double duration);
 
 	struct Charger
@@ -375,16 +455,28 @@ class LowVoltageCircuit
 	std::array<LowVoltageReading, static_cast<std::size_t>(Bus::count)> readings{};
 
 	[[nodiscard]] std::optional<BranchId> add(Branch branch);
-	void updateVoltages(bool batteryOn);
-	[[nodiscard]] double updateCurrents(bool batteryOn);
-	[[nodiscard]] bool settle(bool batteryOn, unsigned iterationLimit);
+	struct Grid
+	{
+		std::span<Unit const> units;
+		std::span<Cable> cables;
+		unsigned iterationLimit;
+		void updateVoltages();
+		[[nodiscard]] double updateCurrents();
+		[[nodiscard]] bool settle();
+		[[nodiscard]] bool solve();
+		[[nodiscard]] bool advance(double seconds);
+		[[nodiscard]] bool advanceInterval(double seconds);
+	};
+	void updateCurrents(bool batteryOn);
+	[[nodiscard]] double residual() const;
 	[[nodiscard]] bool selectRegions(bool batteryOn);
 	[[nodiscard]] bool preparePacks();
 	[[nodiscard]] bool checkPacks(double &duration, bool &opened);
 	[[nodiscard]] bool commitPacks(double duration);
 	[[nodiscard]] StoragePort::Input inputFor(Pack const &pack, double duration) const;
-	[[nodiscard]] bool advance(bool batteryOn, double seconds, unsigned iterationLimit);
-	[[nodiscard]] bool advanceInterval(bool batteryOn, double seconds, unsigned iterationLimit);
+	[[nodiscard]] double stepLimit() const;
+	[[nodiscard]] bool commitInterval(double duration);
+	void accept(LowVoltageCircuit &trial);
 	[[nodiscard]] bool run(bool batteryOn, double seconds, std::span<SwitchEvent const> events, unsigned iterationLimit);
 	[[nodiscard]] bool checkFuses(double &duration);
 	[[nodiscard]] bool advanceFuses(double duration);

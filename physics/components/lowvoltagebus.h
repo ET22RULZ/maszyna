@@ -15,7 +15,7 @@ namespace physics
 {
 
 // Battery terminals, control equipment and converter output share a common return.
-enum class LowVoltageBus : std::size_t { battery, control, converter, count };
+enum class LowVoltageBus : std::size_t { battery, control, converter, starter, auxiliary, electronics, trainLine, count };
 
 struct LowVoltageReading
 {

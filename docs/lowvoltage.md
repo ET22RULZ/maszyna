@@ -1,8 +1,8 @@
 # Local low-voltage buses
 
-A vehicle with an empty `LowVoltageSupply::Circuit()` keeps the original
+A vehicle with an empty `LowVoltageSupply::Circuit()` and no jumpers keeps the original
 battery drain, converter and train supply behaviour. Registering the first
-branch selects the three-bus circuit. No existing vehicle definition enables
+branch or train wire selects the network solver. No existing vehicle definition enables
 it. Configure the circuit in C++ before the first vehicle step.
 
 | Bus | Measurement | Existing vehicle access |
@@ -66,7 +66,7 @@ a 0.1 ohm link to control restores 107.8 V at the equipment.
 
 ## Time-dependent battery and loads
 
-Use `AddBattery` for an initialized auxiliary Pb or NiFe pack. The circuit
+Use `AddBattery` for an initialized auxiliary Pb, NiFe or NiCd pack. The circuit
 owns the supplied value. Passing an lvalue copies it. Use the returned
 branch index with `BatteryAt` to inspect the live model. All sections of
 a Pb set form a series string. Several sets can share the battery bus.
@@ -134,7 +134,8 @@ Individual devices can later implement their own dropout and restart logic.
    `CircuitSettled()` exposes the result of the last supply update.
 5. `LastBalance()` reports energy for the most recent accepted call in
    joules. Signed external terminal energy plus signed battery terminal
-   energy equals load energy plus wire and charger losses within numerical tolerance.
+   energy equals load energy plus wire and charger losses and net exported
+   energy within numerical tolerance.
    This balance samples bus voltage at each interval start. The NiFe
    battery's own kWh counter integrates the evolving polarization and OCV
    over that interval, so the two measures converge as the step shrinks.
@@ -274,7 +275,7 @@ or switching delays. The example above is independent of that diagram.
 
 ## Rotary motor-generator
 
-A vehicle can register one motor-generator on the converter bus. Without
+A vehicle can register several motor-generators on the converter bus. Without
 registration the existing converter logic and vehicle definitions are unchanged.
 The following test parameters are illustrative. They are not measurements of
 a particular locomotive.
@@ -411,8 +412,8 @@ can be configured on `Charging()->cable`. The failed pole is unspecified.
 
 `SelectConverter(id)` selects exactly one output on the converter bus.
 With BAC closed, disable the old output with `SetEnabled`, advance the
-circuit until BAC opens, then select the replacement. One source can
-be a rotary machine. Additional outputs use static source equivalents.
+circuit until BAC opens, then select the replacement. Each source can
+be a separate rotary machine. With no selector, outputs can run in parallel.
 An external charger from `AddExternalCharger(volts, ohms, amps)` starts
 unplugged. Enable its branch with `SetEnabled` to feed control directly
 through a current-limited, reverse-blocking output.
@@ -582,8 +583,8 @@ to scale the displayed light, without a separate ballast circuit.
 
 Wired vehicles bypass the legacy voltage drain and end-of-step supply
 assignment. The coupling code sees local control and converter voltages.
-Trainline feedback into the local solver, vehicle file
-entries and persistence of the complete network remain outside this stage.
+Stage 13 adds bidirectional train wires. Vehicle file entries and persistence
+of the complete network remain outside this stage.
 
 ## Stage 11. Cab instruments and diagnostics
 
@@ -679,7 +680,7 @@ of the given branch. Pass `{}` to repair that branch, or edit a copy of
 
 | Operation | Effect |
 | --- | --- |
-| `net.SetCellShorted(pack, true)` | Bypass one cell in the first section of a series lead-acid or NiFe bank. The active cells determine EMF, resistance, terminal energy and heat. SOC and age are retained. Pass false to repair. |
+| `net.SetCellShorted(pack, true)` | Bypass one cell in the first section of a series lead-acid, NiFe or NiCd bank. The active cells determine EMF, resistance, terminal energy and heat. SOC and age are retained. Pass false to repair. |
 | `net.SetFaults(pack, {.open = true})` | Break the string in both directions. Other sources can still energize its bus. |
 | `net.SetFaults(link, {.extraOhms = 0.2})` | Add series resistance to a cable or contact. The extra voltage drop and Joule loss follow the actual current. |
 | `net.BlowFuse(id)` | Open an installed fuse, independent of its present current. |
@@ -733,3 +734,117 @@ A melted fuse stays open. `ReplaceFuse(id)` installs a cold element with
 the same rating and integral. A persistent short will heat it again.
 This is a single thermal time constant model without arcing or a
 manufacturer-specific time-current curve.
+
+## Stage 13. Vehicle supplies and train wires
+
+These definitions are opt-in C++ wiring. The numbers below are circuit
+tests. No existing vehicle file selects them.
+
+### Battery banks and cranking
+
+The extra common-return buses are `starter`, `auxiliary`, `electronics` and
+`trainLine`. Their names imply no voltage or automatic connection.
+Only links touching `battery` follow the existing battery disconnect.
+Use a contact or switchable link for a separate isolator.
+
+- `AddBattery(pack)` connects a string to `battery`. Several branches on
+  one bus have their own internal resistance, current, limits, fuses and
+  charge. They can exchange current even with the disconnect open.
+- `AddBattery(Bus::starter, pack)` connects an independent bank. The
+  converter bus is reserved for selected or parallel generator outputs.
+  Cab battery readings aggregate only strings on `battery`. Use
+  `BatteryAt(id)`, `Current(id)` and `Reading(bus)` for the other banks.
+- For a shared bank register the battery **once**. Connect
+  `AddStarter(Bus::battery, armatureOhms, fuseAmps)` directly to its
+  terminals, or put the starter downstream of a switched cable. Include
+  only the series resistance that the network does not already represent.
+  The selective diesel starter uses the last solved current for torque
+  and supplies the shaft speed for the next electrical step. The branch
+  includes the 2 V brush drop and the saturating field. An open fuse or
+  an unpowered armature delivers no torque. A vehicle without this branch
+  keeps its previous cranking model.
+
+`NickelCadmiumBattery` and `NickelIronBattery` share the two-RC equations
+described in [nickeliron.md](nickeliron.md). For the auxiliary role use
+`AuxiliaryBatteryFor<StorageTechnology::nickelCadmium>`. NiCd has its own
+snapshot type. Supply a NiCd OCV curve, fast and slow charge and discharge
+parameters, efficiency, self-discharge, temperature data and operating
+limits. The NiFe reference profile is specific to its cell.
+
+### Sources and power balance
+
+Parallel rotary sets share the solved output voltage. Each has its own
+shaft speed, regulator, field, current limit, output switch and faults.
+`SetRotarySupply(volts)` drives all sets. The overload taking a branch
+ID drives one. Inspect it with `RotaryAt(id)` and inject field failures
+with `SetExcitationFault(id, mode)`. The vehicle applies the switched line
+voltage to all drives. A charger with a selector still selects one output.
+The original speed and field channels indicate the first set. Motor input
+current and energy sum all sets.
+
+`AddSupply(output, config, fuseAmps)` models a regulated, reverse-blocking
+source. Use `SetInputs` to run a standalone test. In the vehicle, the
+physics supplies these values every step.
+
+| DriveType | Input used for cut-in and regulation | Input energy |
+| --- | --- | --- |
+| `diesel` | Engine rpm, including alternator gearing in the thresholds | `dieselInputJ` loads the diesel governor |
+| `axle` | Absolute axle rpm from speed and wheel diameter | `axleInputJ` adds rolling resistance |
+| `staticConverter` | Switched high-voltage line in V | `lineInputJ` contributes to line current |
+| `dcDc` | Solved voltage of a different local bus | Primary current drawn from that bus |
+
+Output EMF rises linearly from zero at `cutIn` to `volts` at
+`ratedInput`, then stays regulated. The source has series droop `ohms`
+and a positive current ceiling `amps`. Efficiency is terminal output
+power divided by input power. There is no idle consumption. For shaft
+drives, exclude any equivalent fixed auxiliary load when calibrating
+the vehicle. Static conversion from a traction pack or genset is outside
+the high-voltage line model.
+
+```cpp
+using Circuit = physics::LowVoltageCircuit;
+using Bus = physics::LowVoltageBus;
+Circuit net;
+Circuit::SupplyConfig dc{Circuit::DriveType::dcDc, 25, 0.1, 15, 0.8, 60, 85, Bus::control};
+if (!net.AddSource(Bus::control, 100, 0.1) || !net.AddSupply(Bus::electronics, dc)
+    || !net.AddLoad(Bus::electronics, 2.4) || !net.Update(true, 1))
+    return false;
+```
+
+This delivers 24 V at 10 A. The primary draws 300 W, of which 60 W is
+lost. The solver reconciles the primary conductance and secondary output
+before integrating charge. `conversionLossJ` reports all conversion losses
+as a diagnostic. Local DC/DC losses already enter `loadJ`. External
+regulated sources enter `sourceJ` at their output terminals.
+
+### Train wires
+
+Set `lowVoltage.config.controlJumperOhms` and/or
+`lowVoltage.config.converterJumperOhms` on each vehicle. These correspond
+to the historical `power24v` and `power110v` coupling flags. A positive
+value enables that wire and gives the resistance from the local bus to
+one coupling, including the return. Zero leaves it unwired. A vehicle
+with jumpers alone can pass current through to the next vehicle.
+
+Both ends must refer to each other, be intact, satisfy their
+`PowerCoupling` requirement and carry the wire in `PowerFlag`. Each
+physical link uses the sum of the two end resistances. The last member
+to enter `UpdateBatteryVoltage` completes the electrical step. Call each
+member once with the same time interval and keep topology fixed during
+that interval. A break takes effect on the next step. Current at each
+coupler is positive outwards. The legacy voltage-sharing calculation
+skips these wires.
+
+For bench tests call `LowVoltageCircuit::UpdateConsist(units, cables, dt)`
+once. Each unit contains a unique circuit pointer and battery-switch
+state. Connect matching buses with a `Cable` giving both unit indices,
+bus and total resistance. The battery terminal bus is local. The
+simultaneous solution includes remote loads, circulating currents, cable
+losses and fuse trips. The earliest event splits the step for everyone.
+A rejected solve leaves all circuit states and cable readings unchanged.
+`exportedJ` is signed at each local terminal. Its sum over vehicles is the
+energy dissipated in the jumpers.
+
+The [network tests](../tests/unit/test_lowvoltagesolver.cpp) include
+a weak primary and a remote fuse. See also the [EN57 wiring test](../tests/unit/test_auxiliaries.cpp)
+and the [ST44 cranking test](../tests/unit/test_st44.cpp).

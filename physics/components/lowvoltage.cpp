@@ -105,7 +105,28 @@ void LowVoltageSupply::SwitchWindowHeat(bool const enabled)
 
 bool LowVoltageSupply::UpdateCircuit(double const seconds, std::span<LowVoltageCircuit::SwitchEvent const> const events)
 {
-	circuitSettled = circuit.Update(batteryOn, seconds, events);
+	return refresh(circuit.Update(batteryOn, seconds, events));
+}
+
+bool LowVoltageSupply::UpdateConsist(std::span<LowVoltageSupply *const> group, std::span<LowVoltageCircuit::Cable> cables,
+                                     double const seconds)
+{
+	std::vector<LowVoltageCircuit::Unit> units;
+	for (auto *supply : group)
+	{
+		if (!supply || !supply->HasCircuit())
+			return false;
+		units.emplace_back(&supply->circuit, supply->batteryOn);
+	}
+	auto const success{LowVoltageCircuit::UpdateConsist(units, cables, seconds)};
+	for (auto *supply : group)
+		supply->refresh(success);
+	return success;
+}
+
+bool LowVoltageSupply::refresh(bool const success)
+{
+	circuitSettled = success;
 	if (!HasCircuit())
 		return circuitSettled;
 	if (!circuitSettled)
@@ -115,6 +136,7 @@ bool LowVoltageSupply::UpdateCircuit(double const seconds, std::span<LowVoltageC
 		return false;
 	}
 	meters = circuit.ReadMeters(batteryOn);
+	meters.valid = true; // also a through-wired car with no local branches
 	batteryVoltage = circuit.Reading(LowVoltageBus::battery).voltage;
 	// These historical names refer to the control and converter circuits, irrespective of nominal voltage.
 	SetSupply(circuit.Reading(LowVoltageBus::control).voltage, circuit.Reading(LowVoltageBus::converter).voltage > 0);

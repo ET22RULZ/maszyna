@@ -932,3 +932,52 @@ TEST_CASE("st44 pressure switch: a trip by the brake cylinders isn't held by the
 	relays.UpdatePressureSwitch(0.0, 4.6);
 	CHECK_FALSE(relays.PressureSwitchTripped());
 }
+
+TEST_CASE("LV fleet: ST44 takes cranking current from the same bank as the control loads")
+{
+	using Bus = physics::LowVoltageBus;
+	vehicle loco{definition::source(st44_file), 0.0, "st44", 1};
+	auto const driven{test::driving(loco)};
+	auto &cab{driven.cab};
+	auto &net{loco->lowVoltage.Circuit()};
+	// A synthetic 66 V string and separate armature resistance, 34.9 milliohms in all.
+	physics::AuxiliaryBattery pack;
+	auto &c{pack.config};
+	c.sectionCount = 1;
+	c.cellsPerSection = 33;
+	c.capacityAh = 450;
+	c.ocv = {{0, 2}, {1, 2}};
+	c.cellOhmicResistance = 0.01 / 33;
+	c.timeConstant = 10;
+	c.peakCurrent = 2500;
+	c.chargeCurrent = 150;
+	c.chargeEfficiency = 0.9;
+	c.minCellVoltage = 1.2;
+	c.maxCellVoltage = 2.5;
+	REQUIRE(pack.Initialize(0.8));
+	auto const id{net.AddBattery(pack).value()};
+	auto const starter{net.AddStarter(Bus::battery, 0.0249).value()};
+	REQUIRE(net.Connect(Bus::battery, Bus::control, 0.01));
+	REQUIRE(net.AddLoad(Bus::control, 33));
+	auto const source{net.AddSupply(Bus::control, {physics::LowVoltageCircuit::DriveType::diesel, 70, 0.05, 100, 0.8, 200, 350}).value()};
+	cab.BatterySwitch(true);
+	cab.CabActivisation();
+	cab.FuelPumpSwitch(true);
+	cab.OilPumpSwitch(true);
+	loco->WaterPumpBreakerSwitch(true);
+	loco->WaterPumpSwitch(true);
+	test::drive(driven, level, 15.0);
+	auto const &bank{std::get<physics::AuxiliaryBattery>(net.BatteryAt(id))};
+	auto const initial{bank.StateOfCharge()};
+	cab.MainSwitch(true);
+	double peak{};
+	hold_speed(driven, 0, 20, [&net, starter, &peak] { peak = std::max(peak, net.Current(starter)); });
+	CAPTURE(peak);
+	CAPTURE(loco->enrot);
+	CHECK(peak > 1500);
+	CHECK(bank.StateOfCharge() < initial);
+	CHECK(loco->Governor().IsEngaged());
+	CHECK(net.Current(starter) == 0);
+	CHECK(net.Current(source) > 0);
+	CHECK(net.Current(id) < 0);
+}

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "doctest.h"
 #include "scenario.h"
+#include "consist.h"
 #include "vehicle.h"
 
 // characterisation of the auxiliary circuits of vehicles: the battery drained and charged, and the air of the
@@ -563,4 +564,70 @@ TEST_CASE("auxiliaries: LV electric wipers draw motor current, pneumatic wipers 
 	REQUIRE(wipers.StepSelector(1));
 	engine->UpdateBatteryVoltage(0.1);
 	CHECK(net.Current(motor) == 0);
+}
+
+TEST_CASE("LV fleet: EN57 vehicles solve their train wires once per tick in either order")
+{
+	using Bus = physics::LowVoltageBus;
+	test::consist train;
+	auto &first{train.add(test::definition::fiz("en57_v1/5bgb"), 1).physics()};
+	auto &middle{train.add(test::definition::fiz("en57_v1/6ba_840")).physics()};
+	auto &last{train.add(test::definition::fiz("en57_v1/5bgaiii_led_spot")).physics()};
+	for (auto *car : {&first, &middle, &last})
+	{
+		car->lowVoltage.config.controlJumperOhms = 0.05;
+		car->lowVoltage.config.converterJumperOhms = 0.05;
+		for (auto const side : VehicleEnds)
+		{
+			car->Couplers[side].PowerFlag = Coupling::power24v | Coupling::power110v;
+			car->Couplers[side].PowerCoupling = Coupling::permanent;
+		}
+	}
+	auto &source{first.lowVoltage.Circuit()};
+	REQUIRE(source.AddSource(Bus::control, 100, 0.1));
+	REQUIRE(source.AddLoad(Bus::converter, 9.7));
+	REQUIRE(middle.lowVoltage.Circuit().Empty()); // through-wired, no local equipment
+	REQUIRE(last.lowVoltage.Circuit().AddLoad(Bus::control, 9.7));
+	REQUIRE(last.lowVoltage.Circuit().AddSource(Bus::converter, 110, 0.1));
+	train.step();
+	CHECK(last.lowVoltage.Voltage24v() == doctest::Approx(97));
+	CHECK(middle.lowVoltage.Meters().valid);
+	CHECK(first.lowVoltage.Meters().converterVoltage == doctest::Approx(106.7));
+	CHECK(first.Couplers[VehicleEnd::rear].power_24v.current == doctest::Approx(10));
+	CHECK(middle.Couplers[VehicleEnd::front].power_24v.current == doctest::Approx(-10));
+	CHECK(middle.Couplers[VehicleEnd::rear].power_110v.current == doctest::Approx(-11));
+	CHECK(source.LastBalance().sourceJ == doctest::Approx(9.9));
+	last.UpdateBatteryVoltage(0.02);
+	middle.UpdateBatteryVoltage(0.02);
+	CHECK(source.LastBalance().sourceJ == doctest::Approx(9.9));
+	first.UpdateBatteryVoltage(0.02);
+	CHECK(source.LastBalance().sourceJ == doctest::Approx(19.8));
+	CHECK(last.lowVoltage.Voltage24v() == doctest::Approx(97));
+	last.Couplers[VehicleEnd::front].PowerFlag = Coupling::power110v;
+	train.step();
+	CHECK(last.lowVoltage.Voltage24v() == 0);
+	CHECK(middle.Couplers[VehicleEnd::rear].power_24v.current == 0);
+	CHECK(first.lowVoltage.Meters().converterVoltage == doctest::Approx(106.7));
+}
+
+TEST_CASE("LV fleet: the static converter bills the line for efficiency losses and stops on a dead section")
+{
+	using Bus = physics::LowVoltageBus;
+	test::vehicle engine{test::definition::fiz("4e_v1/4e").set("Cntrl", "ConverterStart", "Manual")};
+	auto &cab{engine.physics()};
+	auto &net{cab.lowVoltage.Circuit()};
+	REQUIRE(net.AddSupply(Bus::converter, {physics::LowVoltageCircuit::DriveType::staticConverter, 110, 0.1, 40, 0.9, 1500, 2000}));
+	REQUIRE(net.AddSource(Bus::control, 100, 0.1));
+	REQUIRE(net.AddLoad(Bus::converter, 10.9));
+	cab.pantographCircuit.SetSupplyVoltage(3000);
+	cab.lineBreaker.Close();
+	cab.ConverterSwitch(true, range_t::local);
+	cab.ConverterCheck(0.01);
+	auto const initial{cab.CatenaryCurrent()};
+	cab.UpdateBatteryVoltage(0.01);
+	CHECK(cab.CatenaryCurrent() - initial == doctest::Approx(1090.0 / (0.9 * 3000)));
+	cab.pantographCircuit.SetSupplyVoltage(0);
+	cab.UpdateBatteryVoltage(0.01);
+	CHECK(net.LastBalance().lineInputJ == 0);
+	CHECK_FALSE(cab.lowVoltage.Is110vAvailable());
 }

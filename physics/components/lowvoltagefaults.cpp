@@ -21,7 +21,7 @@ bool LowVoltageCircuit::SetFaults(BranchId const id, Faults const faults)
 	if (id >= branches.size())
 		return false;
 	auto &branch{branches[id]};
-	auto const converter{branch.kind == Kind::source && branch.from == Bus::converter};
+	auto const converter{branch.kind == Kind::source && (branch.from == Bus::converter || branch.driven)};
 	if (faults.open && !branch.pack && !converter && branch.kind != Kind::coil)
 		return false;
 	if (faults.welded && (!isCoil(id) || !ContactorAt(id).Closed()))
@@ -62,13 +62,24 @@ void LowVoltageCircuit::SetConverterOutage(bool const failed)
 	for (auto &branch : branches)
 		if (branch.kind == Kind::source && branch.from == Bus::converter)
 			branch.outage = failed;
+	for (auto const &supply : supplies)
+	{
+		auto const drive{supply.config.drive};
+		branches[supply.branch].outage = failed && (drive == DriveType::staticConverter || drive == DriveType::dcDc);
+	}
 }
 
 bool LowVoltageCircuit::SetExcitationFault(RotaryConverter::ExcitationFault const fault)
 {
-	if (!rotary || fault < RotaryConverter::ExcitationFault::none || fault > RotaryConverter::ExcitationFault::fieldLoss)
+	return !machines.empty() && SetExcitationFault(machines.front().branch, fault);
+}
+
+bool LowVoltageCircuit::SetExcitationFault(BranchId const id, RotaryConverter::ExcitationFault const fault)
+{
+	auto const machine{std::ranges::find(machines, id, &Machine::branch)};
+	if (machine == machines.end() || fault < RotaryConverter::ExcitationFault::none || fault > RotaryConverter::ExcitationFault::fieldLoss)
 		return false;
-	rotary->model.excitation = fault;
+	machine->model.excitation = fault;
 	return true;
 }
 

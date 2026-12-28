@@ -17,7 +17,7 @@ namespace physics
 {
 namespace
 {
-using Battery = NickelIronBattery;
+using Battery = AlkalineBattery;
 
 // Time average of an exponential between its endpoints, with x = duration / time constant.
 // The series near zero avoids subtracting two nearly equal reciprocals every physics tick.
@@ -48,12 +48,12 @@ bool validDefinition(Battery::Config const &c)
 }
 } // namespace
 
-bool NickelIronBattery::Initialize(double const initialSoc)
+bool AlkalineBattery::Initialize(double const initialSoc)
 {
 	return Initialize(BatteryStart::Fixed(initialSoc, config.temperatureC));
 }
 
-bool NickelIronBattery::Initialize(BatteryStart const &start)
+bool AlkalineBattery::Initialize(BatteryStart const &start)
 {
 	BatteryCondition condition;
 	if (!validDefinition(config) || !condition.Initialize(start) || !updateRates(condition))
@@ -68,7 +68,7 @@ bool NickelIronBattery::Initialize(BatteryStart const &start)
 	return true;
 }
 
-bool NickelIronBattery::updateRates(BatteryCondition const &condition)
+bool AlkalineBattery::updateRates(BatteryCondition const &condition)
 {
 	auto const degrees{condition.temperatureC - 20};
 	auto const factor{condition.ResistanceFactor(config.resistanceTemperatureSlope)};
@@ -82,17 +82,17 @@ bool NickelIronBattery::updateRates(BatteryCondition const &condition)
 	return true;
 }
 
-double NickelIronBattery::unavailableAh() const
+double AlkalineBattery::unavailableAh() const
 {
 	return state.condition.UnavailableAh(config.capacityAh, config.thermal);
 }
 
-double NickelIronBattery::UsableCapacityAh(Connection const connection) const
+double AlkalineBattery::UsableCapacityAh(Connection const connection) const
 {
 	return std::max(0.0, RemainingCapacityAh(connection) - unavailableAh());
 }
 
-bool NickelIronBattery::ValidConnection(Connection const connection) const
+bool AlkalineBattery::ValidConnection(Connection const connection) const
 {
 	if (!ready)
 		return false;
@@ -101,27 +101,27 @@ bool NickelIronBattery::ValidConnection(Connection const connection) const
 	return (connection.mode == Mode::discharge || connection.mode == Mode::charging) && connection.sectionsInSeries == 1;
 }
 
-double NickelIronBattery::RemainingCapacityAh(Connection const connection) const
+double AlkalineBattery::RemainingCapacityAh(Connection const connection) const
 {
 	return ValidConnection(connection) && connection.mode != Mode::isolated ? state.cell.chargeAh : 0;
 }
 
-double NickelIronBattery::cellOcv(double const chargeAh) const
+double AlkalineBattery::cellOcv(double const chargeAh) const
 {
 	return thevenin::CellOcv(config.ocv, chargeAh / capacityAh());
 }
 
-double NickelIronBattery::cellEmf(State const &cell) const
+double AlkalineBattery::cellEmf(State const &cell) const
 {
 	return cellOcv(cell.chargeAh) - cell.fastVoltage - cell.slowVoltage;
 }
 
-double NickelIronBattery::resistance() const
+double AlkalineBattery::resistance() const
 {
 	return config.cellOhmicResistance * resistanceFactor;
 }
 
-bool NickelIronBattery::Describe(Connection const connection, Source &source) const
+bool AlkalineBattery::Describe(Connection const connection, Source &source) const
 {
 	source.segments.clear();
 	source.noLoadVoltage = 0;
@@ -138,14 +138,14 @@ bool NickelIronBattery::Describe(Connection const connection, Source &source) co
 	return true;
 }
 
-double NickelIronBattery::decayRate(double const current) const
+double AlkalineBattery::decayRate(double const current) const
 {
 	if (current >= 0)
 		return leakageRate;
 	return leakageRate - current * (config.efficiencyEmpty - config.efficiencyFull) / capacityAh() / 3600;
 }
 
-NickelIronBattery::State NickelIronBattery::predict(State const &start, double const current, double const dt) const
+AlkalineBattery::State AlkalineBattery::predict(State const &start, double const current, double const dt) const
 {
 	// Linear charge acceptance eta(q) gives dq/dt = a - b*q in Ah/s, including self-discharge.
 	// Keep the trial charge unclamped so a long step can be split at the first bound.
@@ -163,7 +163,7 @@ NickelIronBattery::State NickelIronBattery::predict(State const &start, double c
 
 // The port reports an instantaneous sample. Integrate the terminal voltage over the loaded
 // interval for the energy counters, including any breakpoints of the piecewise-linear OCV.
-double NickelIronBattery::pulseEnergy(double const current, double const dt) const
+double AlkalineBattery::pulseEnergy(double const current, double const dt) const
 {
 	if (current == 0 || dt == 0)
 		return 0;
@@ -195,7 +195,7 @@ double NickelIronBattery::pulseEnergy(double const current, double const dt) con
 
 // Each component moves monotonically for fixed current. Bound them individually to cover
 // opposite signs of the fast and slow residual voltages after a reversal.
-NickelIronBattery::Limit NickelIronBattery::limit(double const current, double const dt) const
+AlkalineBattery::Limit AlkalineBattery::limit(double const current, double const dt) const
 {
 	auto const &start{state.cell};
 	auto const end{predict(start, current, dt)};
@@ -214,7 +214,7 @@ NickelIronBattery::Limit NickelIronBattery::limit(double const current, double c
 	return lower < config.minCellVoltage ? Limit::voltage : Limit::none;
 }
 
-NickelIronBattery::Limits NickelIronBattery::CurrentLimits(Connection const connection, double const dt) const
+AlkalineBattery::Limits AlkalineBattery::CurrentLimits(Connection const connection, double const dt) const
 {
 	if (!ValidConnection(connection) || connection.mode == Mode::isolated || !std::isfinite(dt) || dt < 0
 	    || state.trip == Trip::invalidCircuit)
@@ -228,12 +228,12 @@ NickelIronBattery::Limits NickelIronBattery::CurrentLimits(Connection const conn
 	return {thevenin::SafeBound(config.peakCurrent, [this, dt](double i) { return limit(i, dt) == Limit::none; }), 0};
 }
 
-bool NickelIronBattery::CanSupply(Connection const connection) const
+bool AlkalineBattery::CanSupply(Connection const connection) const
 {
 	return CurrentLimits(connection, 0).discharge > 0;
 }
 
-void NickelIronBattery::readPoint(Connection const connection, double const current, Point &point) const
+void AlkalineBattery::readPoint(Connection const connection, double const current, Point &point) const
 {
 	auto const voltage{(cellEmf(state.cell) - current * resistance()) * activeCells()};
 	point.current = current;
@@ -242,7 +242,7 @@ void NickelIronBattery::readPoint(Connection const connection, double const curr
 	point.sections.front() = {cellOcv(state.cell.chargeAh) * activeCells(), voltage, current};
 }
 
-NickelIronBattery::Limit NickelIronBattery::pulse(double const current, double &time) const
+AlkalineBattery::Limit AlkalineBattery::pulse(double const current, double &time) const
 {
 	if (thevenin::AboveLimit(std::abs(current), current < 0 ? config.chargeCurrent : config.peakCurrent))
 	{
@@ -261,7 +261,7 @@ NickelIronBattery::Limit NickelIronBattery::pulse(double const current, double &
 	return cause;
 }
 
-bool NickelIronBattery::evaluate(Input const &input, Result &result, State &next) const
+bool AlkalineBattery::evaluate(Input const &input, Result &result, State &next) const
 {
 	auto const current{input.current};
 	auto const charging{current < 0};
@@ -300,13 +300,13 @@ bool NickelIronBattery::evaluate(Input const &input, Result &result, State &next
 	    && std::isfinite(next.chargeAh) && std::isfinite(next.fastVoltage) && std::isfinite(next.slowVoltage);
 }
 
-bool NickelIronBattery::Evaluate(Input const &input, Result &result) const
+bool AlkalineBattery::Evaluate(Input const &input, Result &result) const
 {
 	State next;
 	return evaluate(input, result, next);
 }
 
-double NickelIronBattery::heatLoss(State const &start, double const current, double const seconds) const
+double AlkalineBattery::heatLoss(State const &start, double const current, double const seconds) const
 {
 	auto const &rc{current < 0 ? config.charge : config.discharge};
 	auto const loss = [this, current, seconds](double volts, Branch const &branch) {
@@ -315,7 +315,7 @@ double NickelIronBattery::heatLoss(State const &start, double const current, dou
 	return activeCells() * (current * current * resistance() + loss(start.fastVoltage, rc.fast) + loss(start.slowVoltage, rc.slow));
 }
 
-bool NickelIronBattery::advanceTemperature(Result const &result, double const dt)
+bool AlkalineBattery::advanceTemperature(Result const &result, double const dt)
 {
 	if (config.thermal.heatCapacity == 0)
 		return true;
@@ -334,7 +334,7 @@ bool NickelIronBattery::advanceTemperature(Result const &result, double const dt
 	return true;
 }
 
-bool NickelIronBattery::Update(Input const &input, Result &result)
+bool AlkalineBattery::Update(Input const &input, Result &result)
 {
 	State next;
 	if (!evaluate(input, result, next))
@@ -357,19 +357,19 @@ bool NickelIronBattery::Update(Input const &input, Result &result)
 	return true;
 }
 
-void NickelIronBattery::OpenCircuit(Connection const connection)
+void AlkalineBattery::OpenCircuit(Connection const connection)
 {
 	if (ready)
 		readPoint(ValidConnection(connection) ? connection : Connection{}, 0, state.lastPoint);
 }
 
-void NickelIronBattery::TripCircuit()
+void AlkalineBattery::TripCircuit()
 {
 	state.trip = Trip::invalidCircuit;
 	OpenCircuit({});
 }
 
-bool NickelIronBattery::ResetProtection()
+bool AlkalineBattery::ResetProtection()
 {
 	if (!ready || dischargeProtection == DischargeProtection::external || state.trip == Trip::invalidCircuit
 	    || Current() != 0 || state.cell.chargeAh <= unavailableAh() || cellEmf(state.cell) <= config.minCellVoltage)
@@ -378,7 +378,7 @@ bool NickelIronBattery::ResetProtection()
 	return true;
 }
 
-bool NickelIronBattery::RestoreSnapshot(Snapshot const &snapshot)
+bool AlkalineBattery::RestoreSnapshot(Snapshot const &snapshot)
 {
 	auto const &cell{snapshot.cell};
 	if (snapshot.cellShorted && (dischargeProtection != DischargeProtection::external || config.cellCount <= 1))

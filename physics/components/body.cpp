@@ -902,6 +902,9 @@ void physics::Vehicle::ComputeTotalForce(double dt)
 	// juz zoptymalizowane:
 	FStand = FrictionForce(); // siła oporów ruchu
 	FStand += SnowForce();
+	auto const &aux{lowVoltage.Circuit().LastBalance()};
+	if (aux.seconds > 0 && aux.axleInputJ > 0 && std::abs(travelSpeed) > 1e-6)
+		FStand += aux.axleInputJ / (aux.seconds * std::abs(travelSpeed));
 	if (true == DamageFlag.HasAll(VehicleDamage::derailed))
 	{
 		if (derailOutcome != derailment::outcome::none)

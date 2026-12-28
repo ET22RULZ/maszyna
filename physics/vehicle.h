@@ -1833,6 +1833,15 @@ class Vehicle
 	/*-funkcje typowe dla lokomotywy elektrycznej*/
 	void LowVoltagePowerCheck(double const Deltatime);
 	void MainsCheck(double const Deltatime);
+	double pendingAuxiliarySeconds{-1};
+	struct AuxiliaryStep
+	{
+		double lineVoltage{};
+		bool pumpRequested{};
+	};
+	[[nodiscard]] bool prepareAuxiliaries(AuxiliaryStep &step);
+	void finishAuxiliaries(AuxiliaryStep const &step, double dt);
+	void updateCoupledAuxiliaries(double dt);
 	void PowerCouplersCheck(double const Deltatime, Coupling const kind);
 	// the parts of PowerCouplersCheck()
 	double LocalPowerVoltage(Coupling kind);

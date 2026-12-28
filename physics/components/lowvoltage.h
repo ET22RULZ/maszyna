@@ -30,16 +30,20 @@ class LowVoltageSupply
 		bool batteryButtonImpulse{false}; // the switch works as a single button
 		bool batteryButtonHeld{false}; // the button has to be held to switch the battery on or off
 		float batteryButtonHoldTime{1.f}; // how long it has to be held [s]
+		double controlJumperOhms{}; // local half of the 24 V train wire, zero disconnects
+		double converterJumperOhms{}; // local half of the 110 V wire
 	};
 	Config config;
 
 	// Registering the first branch selects the local bus model for this vehicle.
 	[[nodiscard]] LowVoltageCircuit &Circuit() { return circuit; }
 	[[nodiscard]] LowVoltageCircuit const &Circuit() const { return circuit; }
-	[[nodiscard]] bool HasCircuit() const { return !circuit.Empty(); }
+	[[nodiscard]] bool HasJumpers() const { return config.controlJumperOhms > 0 || config.converterJumperOhms > 0; }
+	[[nodiscard]] bool HasCircuit() const { return !circuit.Empty() || HasJumpers(); }
 	// On failure the previous readings remain available. The vehicle can inspect the status after its step.
 	[[nodiscard]] LowVoltageMeters const &Meters() const { return meters; }
 	[[nodiscard]] bool CircuitSettled() const { return circuitSettled; }
+	[[nodiscard]] static bool UpdateConsist(std::span<LowVoltageSupply *const> group, std::span<LowVoltageCircuit::Cable> cables, double seconds);
 	bool UpdateCircuit(double seconds = 0, std::span<LowVoltageCircuit::SwitchEvent const> events = {});
 
 	// One branch per independently switched load. Exterior channels are individual light:: flags.
@@ -151,6 +155,7 @@ class LowVoltageSupply
 	}
 
   private:
+	bool refresh(bool success);
 	std::vector<Connection> wiring;
 	RadioMode radioMode{RadioMode::idle};
 	void command(Device device, bool enabled, int channel = 0);

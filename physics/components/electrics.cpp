@@ -24,6 +24,7 @@ http://mozilla.org/MPL/2.0/.
 #include <format>
 #include <functional>
 #include <limits>
+#include <numbers>
 #include <utility>
 #include <vector>
 #include "physics/components/internal.h"
@@ -170,58 +171,178 @@ void switchEquipment(physics::Vehicle &vehicle)
 }
 } // namespace
 
+bool physics::Vehicle::prepareAuxiliaries(AuxiliaryStep &step)
+{
+	auto &circuit{lowVoltage.Circuit()};
+	if (circuit.HasProgram())
+	{
+		// Observe the same actual field step as the traction calculation.
+		int shunt{ScndCtrlActualPos};
+		if ((tractionBattery || ScndInMain) && MainCtrlActualPos >= 0 && MainCtrlActualPos <= ResArraySize
+		    && RList[MainCtrlActualPos].ScndAct != 255)
+			shunt = RList[MainCtrlActualPos].ScndAct;
+		auto const last{circuit.ObservedPosition()};
+		auto const down{MainCtrlActualPos < last.main || (MainCtrlActualPos == last.main && shunt < last.shunt)};
+		auto interval{down ? CtrlDownDelay : CtrlDelay};
+		if (trainType == train_type::et22 && delayCtrlFlag && MainCtrlActualPos > 0)
+			interval = 4 * CtrlDelay;
+		(void)circuit.RequestPosition({MainCtrlActualPos, shunt}, std::max(0.0, interval));
+	}
+	if (circuit.UsesLine() && converter.IsRunning() && !tractionBattery && !GensetSelected())
+		step.lineVoltage = std::max(0.0, Power > 1.0 ? TractionSupplyVoltage() : GetTrainsetHighVoltage());
+	if (circuit.Rotary())
+		(void)circuit.SetRotarySupply(step.lineVoltage);
+	auto const rpm{WheelDiameter() > 0 ? 60 * V() / (std::numbers::pi * WheelDiameter()) : 0.0};
+	if (!circuit.SetInputs({60 * std::max(0.0, enrot), rpm, step.lineVoltage}))
+		return false;
+	auto const *pump{circuit.Compressor()};
+	auto const supply{pump ? PantographAirSupplyNow() : PantographAirSupply{}};
+	auto &requested{step.pumpRequested};
+	if (pump && supply.collectors && supply.maxPressure > 0)
+	{
+		requested = pantographAir.CompressorRequested(supply, circuit.CompressorCutIn());
+		auto const main{pantographAir.UsesMainReservoir(supply)};
+		auto const pressure{main ? supply.mainReservoirPressure : 10 * pantographAir.Volume() - 1};
+		if (!circuit.SetCompressorSupply(requested, std::max(0.0, pressure), supply.maxPressure, !main))
+			return false;
+	}
+	switchEquipment(*this);
+	return true;
+}
+
+void physics::Vehicle::finishAuxiliaries(AuxiliaryStep const &step, double const dt)
+{
+	auto const &circuit{lowVoltage.Circuit()};
+	auto const *pump{circuit.Compressor()};
+	auto const supply{pump ? PantographAirSupplyNow() : PantographAirSupply{}};
+	auto const driveVoltage{step.lineVoltage};
+	auto const brightness{lowVoltage.Level(LowVoltageSupply::Device::compartment, -1)};
+	if (brightness >= 0)
+		CompartmentLights.intensity = static_cast<float>(brightness) * CompartmentLights.dimming;
+	if (driveVoltage > 0 && dt > 0)
+		TotalCurrent += (circuit.LastBalance().rotary.inputJ + circuit.LastBalance().lineInputJ) / (dt * driveVoltage);
+	if (circuit.HasValveCoils())
+		PantographsCheck(0);
+	if (pump && supply.collectors && supply.maxPressure > 0
+	    && pantographAir.ApplyCompressor(PantographAirSupplyNow(), pump->pressure, pump->speed > 0,
+	                                     step.pumpRequested && !pump->cutOut, circuit.LastBalance().poweredPressurePeak))
+		PantPressureSwitchTrip();
+}
+
+namespace
+{
+double jumperOhms(physics::Vehicle const &vehicle, Coupling const kind)
+{
+	auto const &config{vehicle.lowVoltage.config};
+	return kind == Coupling::power24v ? config.controlJumperOhms : config.converterJumperOhms;
+}
+
+bool conducts(TCoupling const &end, Coupling const kind)
+{
+	return !end.broken && end.CouplingFlag.HasAll(end.PowerCoupling) && end.PowerFlag.HasAny(kind);
+}
+
+struct Jumpers
+{
+	std::vector<physics::Vehicle *> vehicles;
+	std::vector<physics::LowVoltageCircuit::Cable> cables;
+	std::vector<VehicleEnd> ends;
+
+	void connect(std::size_t const index, VehicleEnd const side, Coupling const kind)
+	{
+		auto &first{*vehicles[index]};
+		auto const &end{first.Couplers[side]};
+		auto *other{end.Connected};
+		auto const local{jumperOhms(first, kind)};
+		if (!other || other == &first || !other->lowVoltage.HasCircuit() || !(local > 0) || !conducts(end, kind)
+		    || end.ConnectedNr < 0 || end.ConnectedNr > 1)
+			return;
+		auto const &opposite{other->Couplers[end.ConnectedEnd()]};
+		auto const remote{jumperOhms(*other, kind)};
+		if (opposite.Connected != &first || opposite.ConnectedEnd() != side || !conducts(opposite, kind) || !(remote > 0))
+			return;
+		auto const found{std::ranges::find(vehicles, other)};
+		auto const next{static_cast<std::size_t>(found - vehicles.begin())};
+		if (next < index)
+			return;
+		if (found == vehicles.end())
+			vehicles.push_back(other);
+		using Bus = physics::LowVoltageBus;
+		cables.emplace_back(index, next, kind == Coupling::power24v ? Bus::control : Bus::converter, local + remote);
+		ends.push_back(side);
+	}
+
+	void publish() const
+	{
+		for (auto *vehicle : vehicles)
+		{
+			for (auto const kind : {Coupling::power24v, Coupling::power110v})
+			{
+				if (!(jumperOhms(*vehicle, kind) > 0))
+					continue;
+				for (auto const side : VehicleEnds)
+					*vehicle->Couplers[side].power(kind) = {};
+			}
+		}
+		for (std::size_t i = 0; i < cables.size(); ++i)
+		{
+			auto const &link{cables[i]};
+			auto &first{*vehicles[link.first]};
+			auto &second{*vehicles[link.second]};
+			auto &end{first.Couplers[ends[i]]};
+			auto &other{second.Couplers[end.ConnectedEnd()]};
+			auto const kind{link.bus == physics::LowVoltageBus::control ? Coupling::power24v : Coupling::power110v};
+			auto const a{first.lowVoltage.Circuit().Reading(link.bus).voltage};
+			auto const b{second.lowVoltage.Circuit().Reading(link.bus).voltage};
+			*end.power(kind) = {link.current, a, link.current > 0, a > 0.1};
+			*other.power(kind) = {-link.current, b, link.current < 0, b > 0.1};
+		}
+	}
+};
+} // namespace
+
+void physics::Vehicle::updateCoupledAuxiliaries(double const dt)
+{
+	// Each vehicle is called once. The last member to arrive solves the entire electrical island.
+	pendingAuxiliarySeconds = dt;
+	Jumpers group;
+	group.vehicles.push_back(this);
+	for (std::size_t i = 0; i < group.vehicles.size(); ++i)
+	{
+		if (group.vehicles[i]->pendingAuxiliarySeconds != dt)
+			return;
+		for (auto const side : VehicleEnds)
+		{
+			group.connect(i, side, Coupling::power24v);
+			group.connect(i, side, Coupling::power110v);
+		}
+	}
+	std::vector<LowVoltageSupply *> supplies;
+	std::vector<AuxiliaryStep> steps(group.vehicles.size());
+	for (auto *vehicle : group.vehicles)
+		vehicle->pendingAuxiliarySeconds = -1;
+	for (auto *vehicle : group.vehicles)
+	{
+		if (!vehicle->prepareAuxiliaries(steps[supplies.size()]))
+			return;
+		supplies.push_back(&vehicle->lowVoltage);
+	}
+	if (!LowVoltageSupply::UpdateConsist(supplies, group.cables, dt))
+		return;
+	group.publish();
+	for (std::size_t i = 0; i < supplies.size(); ++i)
+		group.vehicles[i]->finishAuxiliaries(steps[i], dt);
+}
+
 void physics::Vehicle::UpdateBatteryVoltage(double dt)
-{ // przeliczenie obciążenia baterii
+{
 	if (lowVoltage.HasCircuit())
 	{
-		auto &circuit{lowVoltage.Circuit()};
-		if (circuit.HasProgram())
-		{
-			// Observe the same actual field step as the traction calculation.
-			int shunt{ScndCtrlActualPos};
-			if ((tractionBattery || ScndInMain) && MainCtrlActualPos >= 0 && MainCtrlActualPos <= ResArraySize
-			    && RList[MainCtrlActualPos].ScndAct != 255)
-				shunt = RList[MainCtrlActualPos].ScndAct;
-			auto const last{circuit.ObservedPosition()};
-			auto const down{MainCtrlActualPos < last.main || (MainCtrlActualPos == last.main && shunt < last.shunt)};
-			auto interval{down ? CtrlDownDelay : CtrlDelay};
-			if (trainType == train_type::et22 && delayCtrlFlag && MainCtrlActualPos > 0)
-				interval = 4 * CtrlDelay;
-			(void)circuit.RequestPosition({MainCtrlActualPos, shunt}, std::max(0.0, interval));
-		}
-		double driveVoltage{};
-		if (circuit.Rotary())
-		{
-			// Use only the high-voltage line. A traction pack or a genset needs its own energy accounting.
-			if (converter.IsRunning() && !tractionBattery && !GensetSelected())
-				driveVoltage = Power > 1.0 ? TractionSupplyVoltage() : GetTrainsetHighVoltage();
-			(void)circuit.SetRotarySupply(std::max(0.0, driveVoltage));
-		}
-		auto const *pump{circuit.Compressor()};
-		auto const supply{pump ? PantographAirSupplyNow() : PantographAirSupply{}};
-		bool requested{};
-		if (pump && supply.collectors && supply.maxPressure > 0)
-		{
-			requested = pantographAir.CompressorRequested(supply, circuit.CompressorCutIn());
-			auto const main{pantographAir.UsesMainReservoir(supply)};
-			auto const pressure{main ? supply.mainReservoirPressure : 10 * pantographAir.Volume() - 1};
-			if (!circuit.SetCompressorSupply(requested, std::max(0.0, pressure), supply.maxPressure, !main))
-				return;
-		}
-		switchEquipment(*this);
-		if (!lowVoltage.UpdateCircuit(dt))
-			return;
-		auto const brightness{lowVoltage.Level(LowVoltageSupply::Device::compartment, -1)};
-		if (brightness >= 0)
-			CompartmentLights.intensity = static_cast<float>(brightness) * CompartmentLights.dimming;
-		if (driveVoltage > 0 && dt > 0)
-			TotalCurrent += circuit.LastBalance().rotary.inputJ / (dt * driveVoltage);
-		if (circuit.HasValveCoils())
-			PantographsCheck(0);
-		if (pump && supply.collectors && supply.maxPressure > 0
-		    && pantographAir.ApplyCompressor(PantographAirSupplyNow(), pump->pressure, pump->speed > 0,
-		                                     requested && !pump->cutOut, circuit.LastBalance().poweredPressurePeak))
-			PantPressureSwitchTrip();
+		if (lowVoltage.HasJumpers())
+			return updateCoupledAuxiliaries(dt);
+		AuxiliaryStep step;
+		if (prepareAuxiliaries(step) && lowVoltage.UpdateCircuit(dt))
+			finishAuxiliaries(step, dt);
 		return;
 	}
 	using enum TEngineType;
@@ -496,6 +617,8 @@ void physics::Vehicle::PowerCouplersCheck(double const /*Deltatime*/, Coupling c
 	}
 
 	auto const localvoltage{LocalPowerVoltage(kind)};
+	if (kind != highVoltage && lowVoltage.HasCircuit() && jumperOhms(*this, kind) > 0)
+		return; // the simultaneous network solution owns the signed cable currents
 
 	auto const abslocalvoltage{std::abs(localvoltage)};
 	auto const localpowersource{(abslocalvoltage > 1.0)};

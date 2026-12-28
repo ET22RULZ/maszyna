@@ -16,7 +16,7 @@ using Role = physics::StorageRole;
 using Technology = physics::StorageTechnology;
 
 static_assert(physics::SupportedStorage<Technology::leadAcid>);
-static_assert(!physics::SupportedStorage<Technology::nickelCadmium>);
+static_assert(physics::SupportedStorage<Technology::nickelCadmium>);
 static_assert(!physics::SupportedStorage<Technology::lithiumIon>);
 static_assert(!physics::SupportedStorage<Technology::lithiumTitanate>);
 static_assert(!physics::SupportedStorage<Technology::supercapacitor>);

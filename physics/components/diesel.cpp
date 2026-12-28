@@ -394,6 +394,7 @@ void physics::Vehicle::DieselElectricGovernedRevolutions(double const Target, do
 	dieselEnsureGovernorRating();
 	auto const cranking{dieselGovernor.config.crankingRpm > 0.0};
 	starterCurrent = 0.0;
+	lowVoltage.Circuit().StopCranking();
 	// the revolutions set ramp from where they were: with a starter from 0 as it begins to turn the engine, else from the
 	// engine's own
 	auto const rampFrom{dieselGovernor.IsEngaged() || cranking ? dieselGovernor.SetRevolutions() : enrot};
@@ -492,6 +493,9 @@ double physics::Vehicle::dieselGeneratorLoad()
 		load -= EngineRPMRatio() * DieselGovernor::auxiliaryShare * DElist[MainCtrlPosNo].GenPower;
 	}
 	load = std::max(load, 0.0);
+	auto const &aux{lowVoltage.Circuit().LastBalance()};
+	if (aux.seconds > 0 && aux.dieselInputJ > 0)
+		load += 0.001 * aux.dieselInputJ / aux.seconds * dieselGovernor.config.generatorEfficiency;
 	if (true == trainHeating.IsOn())
 	{
 		// the heaters are resistors: under the revolutions its generator holds its voltage from, they take less

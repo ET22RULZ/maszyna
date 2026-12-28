@@ -23,71 +23,15 @@ using Mode = StoragePort::Mode;
 constexpr double maxStep{0.01}; // s, same as the normal vehicle physics step
 }
 
-std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddRotaryConverter(RotaryConverter::Config const &config,
-                                                                                double const fuseAmps)
-{
-	RotaryConverter model;
-	if (rotary || !model.Initialize(config))
-		return std::nullopt;
-	auto const id{AddSource(Bus::converter, 0, config.generatorResistance, fuseAmps)};
-	if (id)
-	{
-		branches[*id].currentLimit = config.currentLimit;
-		branches[*id].allowReverse = config.allowReverse;
-		rotary.emplace(model, *id);
-	}
-	return id;
-}
-
-bool LowVoltageCircuit::SetRotarySupply(double const volts)
-{
-	if (!rotary || !std::isfinite(volts) || volts < 0)
-		return false;
-	rotary->supply = volts;
-	return true;
-}
-
-bool LowVoltageCircuit::RestoreRotary(RotaryConverter::State const &saved)
-{
-	return rotary && rotary->model.RestoreSnapshot(saved);
-}
-
-bool LowVoltageCircuit::settleSources(bool const batteryOn, unsigned const iterationLimit)
-{
-	if (!rotary)
-		return settle(batteryOn, iterationLimit);
-	auto &machine{*rotary};
-	auto &branch{branches[machine.branch]};
-	auto const solve = [this, &machine, &branch, batteryOn, iterationLimit](double supply) {
-		machine.port = machine.model.describe(supply, trialSeconds);
-		branch.emf = machine.port.emf;
-		branch.resistance = machine.port.resistance;
-		return settle(batteryOn, iterationLimit);
-	};
-	auto const drive{branch.faults.open || branch.outage ? 0.0 : machine.supply};
-	if (!solve(drive))
-		return false;
-	// A sagging line cannot draw power back from the drive motor. The LV armature
-	// can still accept reverse current when wired through a closed contact.
-	auto const backEmf{machine.model.Definition().motorConstant * machine.port.SpeedAt(branch.current)};
-	if (drive > 0 && backEmf > drive)
-		return solve(0);
-	return true;
-}
-
-bool LowVoltageCircuit::advanceRotary(double const duration)
-{
-	if (!rotary)
-		return true;
-	auto &machine{*rotary};
-	auto const &branch{branches[machine.branch]};
-	auto const connected{branch.Available() && branch.region != Region::blocked};
-	auto const volts{connected ? Reading(branch.from).voltage : machine.port.emf};
-	return machine.model.advance(machine.port, volts, branch.current, duration, balance.rotary);
-}
-
 std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddBattery(Battery battery, double const fuseAmps)
 {
+	return AddBattery(Bus::battery, std::move(battery), fuseAmps);
+}
+
+std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddBattery(Bus const bus, Battery battery, double const fuseAmps)
+{
+	if (bus == Bus::converter)
+		return std::nullopt;
 	auto const *lead{std::get_if<AuxiliaryBattery>(&battery)};
 	auto const series{lead ? lead->SectionCount() : 1};
 	StoragePort::Source source;
@@ -95,7 +39,7 @@ std::optional<LowVoltageCircuit::BranchId> LowVoltageCircuit::AddBattery(Battery
 	if (!std::visit(describe, battery) || source.segments.size() != 1)
 		return std::nullopt;
 	auto const &segment{source.segments.front()};
-	auto const id{AddSource(Bus::battery, segment.emf, segment.resistance, fuseAmps)};
+	auto const id{AddSource(bus, segment.emf, segment.resistance, fuseAmps)};
 	if (!id)
 		return std::nullopt;
 	branches[*id].pack = packs.size();
@@ -184,6 +128,7 @@ bool LowVoltageCircuit::commitPacks(double const duration)
 void LowVoltageCircuit::account(double const seconds)
 {
 	++balance.intervals;
+	balance.seconds += seconds;
 	for (auto const &branch : branches)
 	{
 		auto const energy{Reading(branch.from).voltage * branch.current * seconds};
@@ -203,90 +148,191 @@ void LowVoltageCircuit::account(double const seconds)
 	}
 }
 
-bool LowVoltageCircuit::advanceInterval(bool const batteryOn, double seconds, unsigned const iterationLimit)
+bool LowVoltageCircuit::Grid::solve()
 {
-	for (auto const &pack : packs)
-		branches[pack.branch].region = Region::linear;
-	// Sample the isolated generator before applying the BAC winding load.
-	// Recheck pickup while the armature is still travelling.
-	if (charger && charger->state.bac && !ContactorAt(*charger->state.bac).Closed())
-		branches[*charger->state.bac].enabled = false;
+	for (auto const &unit : units)
+	{
+		auto &net{*unit.circuit};
+		net.prepareCompressor();
+		if (!net.preparePacks())
+			return false;
+		net.prepareSources();
+	}
+	for (unsigned i = 0; i < iterationLimit; ++i)
+	{
+		if (!settle())
+			return false;
+		bool changed{};
+		for (auto const &unit : units)
+		{
+			changed |= unit.circuit->isolateDrives();
+			changed |= unit.circuit->setConversionVoltage();
+		}
+		// First solve the secondary at the new drive voltage, then match the primary draw.
+		if (changed && !settle())
+			return false;
+		for (auto const &unit : units)
+			changed |= unit.circuit->updateConversion();
+		if (!changed)
+			return true;
+	}
+	return false;
+}
 
-	trialSeconds = prepareContacts(seconds);
-	// Each retry opens a branch or consumes time. Never advance the stores during a network trial.
+bool LowVoltageCircuit::commitInterval(double const duration)
+{
+	if (!advanceCompressor(duration) || !advanceRotary(duration) || !advanceLoads(duration) || !commitPacks(duration))
+		return false;
+	for (auto &coil : windings)
+	{
+		if (!coil.model.RestoreSnapshot(evaluate(coil, duration).next))
+			return false;
+		coil.switchIn = coil.switchIn > duration + 1e-12 ? coil.switchIn - duration : 0;
+	}
+	advanceRelay(duration);
+	if (InTransition())
+		switchingElapsed += duration;
+	account(duration);
+	accountSupplies(duration);
+	return true;
+}
+
+bool LowVoltageCircuit::Grid::advanceInterval(double seconds)
+{
+	auto trial{seconds};
+	for (auto const &unit : units)
+	{
+		auto &net{*unit.circuit};
+		for (auto const &pack : net.packs)
+			net.branches[pack.branch].region = Region::linear;
+		if (net.charger && net.charger->state.bac && !net.ContactorAt(*net.charger->state.bac).Closed())
+			net.branches[*net.charger->state.bac].enabled = false;
+		trial = std::min(trial, net.prepareContacts(seconds));
+	}
+	// All vehicles share the earliest contact, battery cutoff and fuse event.
 	for (;;)
 	{
-		prepareCompressor();
-		if (!preparePacks() || !settleSources(batteryOn, iterationLimit))
+		for (auto const &unit : units)
+			unit.circuit->trialSeconds = trial;
+		if (!solve())
 			return false;
-		bool opened{};
-		// All windings see the same pre-switch network. Resolve a shortened step
-		// because the mean winding current depends on the interval length.
-		auto duration{trialSeconds};
-		if (prepareRelay(duration))
-			continue;
-		for (auto const &coil : windings)
-			duration = std::min(duration, evaluate(coil, trialSeconds).duration);
-		if (duration < trialSeconds)
+		auto duration{trial};
+		bool retry{};
+		for (auto const &unit : units)
 		{
-			trialSeconds = duration;
+			auto &net{*unit.circuit};
+			retry |= net.prepareRelay(duration);
+			for (auto const &coil : net.windings)
+				duration = std::min(duration, net.evaluate(coil, trial).duration);
+		}
+		if (retry)
+			continue;
+		if (duration < trial)
+		{
+			trial = duration;
 			continue;
 		}
-		if (!checkPacks(duration, opened))
-			return false;
-		if (opened)
+		for (auto const &unit : units)
+			if (!unit.circuit->checkPacks(duration, retry))
+				return false;
+		if (retry)
 			continue;
-		if (checkFuses(duration))
+		for (auto const &unit : units)
+			retry |= unit.circuit->checkFuses(duration);
+		if (retry)
 			continue;
-		if ((rotary || !windings.empty()) && duration < trialSeconds)
+		if (duration < trial && std::ranges::any_of(units, [](Unit const &u) {
+			    return !u.circuit->machines.empty() || !u.circuit->windings.empty();
+		    }))
 		{
-			trialSeconds = duration;
+			trial = duration;
 			continue;
 		}
 		if (seconds == 0)
 			return true;
-		if (!advanceCompressor(duration) || !advanceRotary(duration) || !advanceLoads(duration) || !commitPacks(duration))
-			return false;
-		for (auto &coil : windings)
-		{
-			if (!coil.model.RestoreSnapshot(evaluate(coil, duration).next))
-				return false;
-			coil.switchIn = coil.switchIn > duration + 1e-12 ? coil.switchIn - duration : 0;
-		}
-		advanceRelay(duration);
-		if (InTransition())
-			switchingElapsed += duration;
-		account(duration);
-		auto const melted{advanceFuses(duration)};
 		if (duration <= 0 || seconds - duration == seconds)
 			return false;
+		for (auto const &cable : cables)
+		{
+			auto &first{*units[cable.first].circuit};
+			auto &second{*units[cable.second].circuit};
+			first.balance.exportedJ += first.Reading(cable.bus).voltage * cable.current * duration;
+			second.balance.exportedJ -= second.Reading(cable.bus).voltage * cable.current * duration;
+		}
 		seconds -= duration;
-		trialSeconds = prepareContacts(seconds);
-		prepareCompressor();
-		// If a fuse melted exactly at the end, settle the open circuit at zero time.
+		trial = seconds;
+		bool melted{};
+		for (auto const &unit : units)
+		{
+			auto &net{*unit.circuit};
+			if (!net.commitInterval(duration))
+				return false;
+			melted |= net.advanceFuses(duration);
+			trial = std::min(trial, net.prepareContacts(seconds));
+			net.prepareCompressor();
+		}
 		if (seconds == 0 && !melted)
 			return true;
 	}
 }
 
-bool LowVoltageCircuit::advance(bool const batteryOn, double const seconds, unsigned const iterationLimit)
+double LowVoltageCircuit::stepLimit() const
 {
-	auto limit{rotary ? std::min(maxStep, rotary->model.maxStep()) : maxStep};
+	if (machines.empty() && packs.empty() && windings.empty() && bulbs.empty() && drives.empty() && !pump)
+		return std::numeric_limits<double>::infinity();
+	auto limit{maxStep};
+	for (auto const &machine : machines)
+		limit = std::min(limit, machine.model.maxStep());
 	if (pump)
 		limit = std::min(limit, compressorStep());
-	limit = loadStep(limit);
-	if ((!rotary && packs.empty() && windings.empty() && bulbs.empty() && drives.empty()) || seconds <= limit)
-		return advanceInterval(batteryOn, seconds, iterationLimit);
-	// Divide a long frame evenly. Avoid a trailing epsilon-sized pulse after an exact multiple.
+	return loadStep(limit);
+}
+
+bool LowVoltageCircuit::Grid::advance(double const seconds)
+{
+	auto limit{std::numeric_limits<double>::infinity()};
+	for (auto const &unit : units)
+		limit = std::min(limit, unit.circuit->stepLimit());
+	if (seconds <= limit)
+		return advanceInterval(seconds);
 	auto const count{std::ceil(seconds / limit)};
 	if (!std::isfinite(count) || count > std::numeric_limits<unsigned>::max())
 		return false;
 	auto const dt{seconds / count};
 	for (unsigned i = 0; i < static_cast<unsigned>(count); ++i)
-	{
-		if (!advanceInterval(batteryOn, dt, iterationLimit))
+		if (!advanceInterval(dt))
 			return false;
+	return true;
+}
+
+bool LowVoltageCircuit::UpdateConsist(std::span<Unit const> const units, std::span<Cable> const cables,
+                                      double const seconds, unsigned const iterationLimit)
+{
+	if (units.empty() || !std::isfinite(seconds) || seconds < 0 || iterationLimit == 0)
+		return false;
+	std::vector<LowVoltageCircuit> copies;
+	copies.reserve(units.size());
+	std::vector<Unit> trials;
+	for (auto const &unit : units)
+	{
+		if (!unit.circuit || std::ranges::count(units, unit.circuit, &Unit::circuit) != 1)
+			return false;
+		auto &copy{copies.emplace_back(*unit.circuit)};
+		copy.balance = {};
+		trials.emplace_back(&copy, unit.batteryOn);
 	}
+	for (auto const &cable : cables)
+		if (cable.first >= units.size() || cable.second >= units.size() || cable.first == cable.second
+		    || cable.bus == Bus::battery || cable.bus >= Bus::count || !(cable.ohms > 0)
+		    || !std::isfinite(cable.ohms) || !std::isfinite(1 / cable.ohms))
+			return false;
+	std::vector<Cable> links(cables.begin(), cables.end());
+	Grid grid{trials, links, iterationLimit};
+	if (!grid.advance(seconds))
+		return false;
+	for (std::size_t i = 0; i < units.size(); ++i)
+		units[i].circuit->accept(copies[i]);
+	std::ranges::copy(links, cables.begin());
 	return true;
 }
 
@@ -294,18 +340,20 @@ bool LowVoltageCircuit::run(bool const batteryOn, double const seconds, std::spa
                             unsigned const iterationLimit)
 {
 	balance = {};
+	std::array units{Unit{this, batteryOn}};
+	Grid grid{units, {}, iterationLimit};
 	double elapsed{};
 	for (auto const &event : events)
 	{
 		if (!std::isfinite(event.time) || event.time < elapsed || event.time > seconds || event.branch >= branches.size())
 			return false;
-		if (event.time > elapsed && !advance(batteryOn, event.time - elapsed, iterationLimit))
+		if (event.time > elapsed && !grid.advance(event.time - elapsed))
 			return false;
 		if (!SetEnabled(event.branch, event.enabled))
 			return false;
 		elapsed = event.time;
 	}
-	return advance(batteryOn, seconds - elapsed, iterationLimit);
+	return grid.advance(seconds - elapsed);
 }
 
 bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::span<SwitchEvent const> const events,
@@ -317,11 +365,17 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 	auto trial{*this};
 	if (!trial.run(batteryOn, seconds, events, iterationLimit))
 		return false;
+	accept(trial);
+	return true;
+}
+
+void LowVoltageCircuit::accept(LowVoltageCircuit &trial)
+{
 	// Topology never changes during a solve. Keep the addresses of the registered packs stable.
 	std::ranges::move(trial.windings, windings.begin());
 	std::ranges::move(trial.bulbs, bulbs.begin());
 	std::ranges::move(trial.drives, drives.begin());
-	rotary = trial.rotary;
+	std::ranges::move(trial.machines, machines.begin());
 	charger = trial.charger;
 	if (pump)
 		pump->state = trial.pump->state;
@@ -334,6 +388,5 @@ bool LowVoltageCircuit::Update(bool const batteryOn, double const seconds, std::
 	std::ranges::move(trial.branches, branches.begin());
 	readings = trial.readings;
 	balance = trial.balance;
-	return true;
 }
 } // namespace physics

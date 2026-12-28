@@ -158,7 +158,7 @@ TEST_CASE("rotary converter: invalid data and failed solves leave the shaft, fie
 	invalid.fieldTime = std::numeric_limits<double>::quiet_NaN();
 	CHECK_FALSE(net.AddRotaryConverter(invalid));
 	auto const id{net.AddRotaryConverter(machine()).value()};
-	CHECK_FALSE(net.AddRotaryConverter(machine()));
+	CHECK(net.RotaryAt(id) == net.Rotary());
 	CHECK_FALSE(net.LimitSource(id, 20));
 	CHECK_FALSE(net.SetSource(id, 110, 0.1));
 	CHECK_FALSE(net.SetRotarySupply(-1));
@@ -255,4 +255,26 @@ TEST_CASE("LV faults: regulator failure, field loss, generator isolation and rec
 	REQUIRE(net.Update(true, 4));
 	CHECK(net.ReadMeters(true).converterVoltage == Approx(110).epsilon(0.001));
 	CHECK_FALSE(net.ReadMeters(true).fault);
+}
+
+TEST_CASE("LV fleet: parallel motor generators share load but have independent shafts, field faults and feeds")
+{
+	Circuit net;
+	auto const first{net.AddRotaryConverter(machine()).value()};
+	auto const second{net.AddRotaryConverter(machine()).value()};
+	REQUIRE(net.AddLoad(Bus::converter, 1.1));
+	REQUIRE(net.SetRotarySupply(3000));
+	REQUIRE(net.Update(true, 4));
+	CHECK(net.Current(first) == Approx(50).epsilon(0.002));
+	CHECK(net.Current(second) == Approx(net.Current(first)));
+	checkEnergy(net);
+	REQUIRE(net.SetExcitationFault(second, Converter::ExcitationFault::fieldLoss));
+	REQUIRE(net.SetRotarySupply(second, 0));
+	REQUIRE(net.Update(true, 2));
+	CHECK(net.ReadMeters(true).fault);
+	CHECK(net.Current(first) == Approx(80));
+	CHECK(net.Current(second) == 0);
+	CHECK(net.RotaryAt(second)->Speed() < net.RotaryAt(first)->Speed());
+	CHECK(net.RotaryAt(first)->Excitation() == Converter::ExcitationFault::none);
+	checkEnergy(net);
 }

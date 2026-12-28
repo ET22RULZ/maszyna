@@ -836,19 +836,19 @@ namespace {
 void showLowVoltageFaults(physics::LowVoltageCircuit const &circuit, auto &output)
 {
     using enum physics::RotaryConverter::ExcitationFault;
-    if (auto const *machine = circuit.Rotary()) {
-        switch (machine->Excitation()) {
-        case none: break;
-        case regulatorLow: output.emplace_back(STR("Regulator stuck low"), Global.UITextColor); break;
-        case regulatorHigh: output.emplace_back(STR("Regulator stuck high"), Global.UITextColor); break;
-        case fieldLoss: output.emplace_back(STR("Generator field lost"), Global.UITextColor); break;
-        }
-    }
     for (std::size_t id = 0; id < circuit.BranchCount(); ++id) {
         auto const &faults{circuit.FaultsAt(id)};
         auto const show = [id, &output](std::string_view message) {
             output.emplace_back(std::format("LV #{}  {}", id, message), Global.UITextColor);
         };
+        if (auto const *machine = circuit.RotaryAt(id)) {
+            switch (machine->Excitation()) {
+            case none: break;
+            case regulatorLow: show(STR("Regulator stuck low")); break;
+            case regulatorHigh: show(STR("Regulator stuck high")); break;
+            case fieldLoss: show(STR("Generator field lost")); break;
+            }
+        }
         if (circuit.CellShorted(id))
             show(STR("Shorted cell"));
         if (faults.open)

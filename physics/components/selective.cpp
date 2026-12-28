@@ -159,6 +159,13 @@ double physics::Vehicle::selectiveStarterMoment(double const Revolutions)
 		starterCurrent = 0.0;
 		return 0.0;
 	}
+	auto &net{lowVoltage.Circuit()};
+	if (net.HasStarter())
+	{
+		// Torque uses the last solved armature current. The next LV step sees the new shaft speed.
+		starterCurrent = net.Crank(guard.starterFluxA, guard.starterFluxB, radiansARevolution * std::max(Revolutions, 0.0));
+		return guard.starterFluxA * std::tanh(starterCurrent / guard.starterFluxB) * starterCurrent;
+	}
 	// the battery's voltage against what it is made for: a run down battery turns the engine over slower
 	// (and a flat one not at all); a battery of no nominal voltage taken as charged
 	auto const nominal{lowVoltage.config.nominalBatteryVoltage};

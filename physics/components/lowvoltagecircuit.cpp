@@ -19,7 +19,10 @@ namespace
 {
 constexpr double currentTolerance{1e-8}; // A per bus
 constexpr auto busCount{static_cast<std::size_t>(LowVoltageBus::count)};
-using Voltages = std::array<double, busCount>;
+std::size_t nodeIndex(std::size_t const unit, LowVoltageBus const bus)
+{
+	return unit * busCount + static_cast<std::size_t>(bus);
+}
 
 bool validElement(double const emf, double const resistance)
 {
@@ -34,42 +37,44 @@ struct Node
 {
 	double ground{};
 	double injection{};
-	std::array<double, busCount> links{};
+	std::span<double> links;
 	double total{};
 };
 
-using Network = std::array<Node, busCount>;
+using Network = std::vector<Node>;
 
 void eliminate(Network &nodes, std::size_t const index)
 {
 	auto &node{nodes[index]};
 	node.total = node.ground;
-	for (auto i = index + 1; i < busCount; ++i)
+	for (auto i = index + 1; i < nodes.size(); ++i)
 		node.total += node.links[i];
 	if (node.total == 0)
 		return;
-	for (auto i = index + 1; i < busCount; ++i)
+	for (auto i = index + 1; i < nodes.size(); ++i)
 	{
+		if (node.links[i] == 0)
+			continue;
 		auto const share{node.links[i] / node.total};
 		nodes[i].ground += share * node.ground;
 		nodes[i].injection += share * node.injection;
-		for (auto j = i + 1; j < busCount; ++j)
+		for (auto j = i + 1; j < nodes.size(); ++j)
 			nodes[i].links[j] += share * node.links[j];
 	}
 }
 
-Voltages voltages(Network &nodes)
+std::vector<double> voltages(Network &nodes)
 {
-	for (std::size_t i = 0; i < busCount; ++i)
+	for (std::size_t i = 0; i < nodes.size(); ++i)
 		eliminate(nodes, i);
-	Voltages result{};
-	for (auto i = busCount; i > 0; --i)
+	std::vector<double> result(nodes.size());
+	for (auto i = nodes.size(); i > 0; --i)
 	{
 		auto const &node{nodes[i - 1]};
 		if (node.total == 0)
 			continue; // floating island with no source
 		auto current{node.injection};
-		for (auto j = i; j < busCount; ++j)
+		for (auto j = i; j < nodes.size(); ++j)
 			current += node.links[j] * result[j];
 		result[i - 1] = current / node.total;
 	}
@@ -165,7 +170,7 @@ double LowVoltageCircuit::Branch::Conductance(double const volts) const
 
 bool LowVoltageCircuit::LimitSource(BranchId const id, double const amps)
 {
-	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || (rotary && rotary->branch == id)
+	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || branches[id].driven
 	    || (charger && charger->state.bac && charger->state.converter == id)
 	    || !std::isfinite(amps) || amps <= 0)
 		return false;
@@ -175,7 +180,7 @@ bool LowVoltageCircuit::LimitSource(BranchId const id, double const amps)
 
 bool LowVoltageCircuit::SetSource(BranchId const id, double const emf, double const resistance)
 {
-	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || (rotary && rotary->branch == id)
+	if (id >= branches.size() || branches[id].kind != Kind::source || branches[id].pack || branches[id].driven
 	    || !validElement(emf, resistance))
 		return false;
 	branches[id].emf = emf;
@@ -210,48 +215,72 @@ bool LowVoltageCircuit::ReplaceFuse(BranchId const id)
 
 double LowVoltageCircuit::conductance(Branch const &branch, double const volts) const
 {
+	if (starter && &branch == &branches[starter->branch] && branch.faults.shortOhms == 0)
+		return volts > 0 ? starter->current(volts, branch.resistance) / volts : 0;
 	if (branch.kind == Kind::coil && volts > 0)
 		return windings[*branch.winding].model.MeanCurrent(volts, trialSeconds) / volts;
 	return branch.Conductance(volts);
 }
 
-void LowVoltageCircuit::updateVoltages(bool const batteryOn)
+void LowVoltageCircuit::Grid::updateVoltages()
 {
-	Network nodes{};
-	for (auto const &branch : branches)
+	auto const size{units.size() * busCount};
+	Network nodes(size);
+	std::vector<double> links(size * size);
+	for (std::size_t i = 0; i < size; ++i)
+		nodes[i].links = std::span{links}.subspan(i * size, size);
+	for (std::size_t index = 0; index < units.size(); ++index)
 	{
-		if (!branch.Conducts(batteryOn))
-			continue;
-		auto const from{static_cast<std::size_t>(branch.from)};
-		auto const to{static_cast<std::size_t>(branch.to)};
-		if (branch.region == Region::blocked)
-			continue;
-		if (branch.kind == Kind::link)
+		auto const &net{*units[index].circuit};
+		auto const batteryOn{units[index].batteryOn};
+		for (auto const &branch : net.branches)
 		{
-			// A conducting diode has a fixed forward drop. A series regulator
-			// transfers equal current between buses even when limiting.
-			auto const limited{branch.region == Region::limited};
-			auto const offset{limited ? -branch.currentLimit : branch.emf / branch.LinkOhms()};
-			nodes[from].injection += offset;
-			nodes[to].injection -= offset;
-			if (!limited)
-				nodes[std::min(from, to)].links[std::max(from, to)] += 1 / branch.LinkOhms();
+			if (!branch.Conducts(batteryOn))
+				continue;
+			auto const from{nodeIndex(index, branch.from)};
+			auto const to{nodeIndex(index, branch.to)};
+			if (branch.region == Region::blocked)
+				continue;
+			if (branch.kind == Kind::link)
+			{
+				// A conducting diode has a fixed forward drop. A series regulator
+				// transfers equal current between buses even when limiting.
+				auto const limited{branch.region == Region::limited};
+				auto const offset{limited ? -branch.currentLimit : branch.emf / branch.LinkOhms()};
+				nodes[from].injection += offset;
+				nodes[to].injection -= offset;
+				if (!limited)
+					nodes[std::min(from, to)].links[std::max(from, to)] += 1 / branch.LinkOhms();
+			}
+			else if (branch.region == Region::limited)
+				nodes[from].injection += branch.currentLimit;
+			else
+			{
+				nodes[from].ground += net.conductance(branch, net.Reading(branch.from).voltage);
+				if (branch.faults.shortOhms == 0)
+					nodes[from].injection += branch.emf / branch.resistance;
+			}
 		}
-		else if (branch.region == Region::limited)
-			nodes[from].injection += branch.currentLimit;
-		else
+		for (auto const &supply : net.supplies)
 		{
-			nodes[from].ground += conductance(branch, readings[from].voltage);
-			if (branch.faults.shortOhms == 0)
-				nodes[from].injection += branch.emf / branch.resistance;
+			if (supply.config.drive != DriveType::dcDc || supply.inputSiemens <= 0)
+				continue;
+			auto const bus{supply.config.input};
+			nodes[nodeIndex(index, bus)].ground += supply.inputSiemens;
 		}
 	}
+	for (auto const &cable : cables)
+	{
+		auto const a{nodeIndex(cable.first, cable.bus)};
+		auto const b{nodeIndex(cable.second, cable.bus)};
+		nodes[std::min(a, b)].links[std::max(a, b)] += 1 / cable.ohms;
+	}
 	auto const result{voltages(nodes)};
-	for (std::size_t i = 0; i < busCount; ++i)
-		readings[i] = {result[i]};
+	for (std::size_t i = 0; i < result.size(); ++i)
+		units[i / busCount].circuit->readings[i % busCount] = {result[i]};
 }
 
-double LowVoltageCircuit::updateCurrents(bool const batteryOn)
+void LowVoltageCircuit::updateCurrents(bool const batteryOn)
 {
 	for (auto &branch : branches)
 	{
@@ -298,6 +327,36 @@ double LowVoltageCircuit::updateCurrents(bool const batteryOn)
 			break;
 		}
 	}
+	for (auto const &supply : supplies)
+	{
+		if (supply.config.drive != DriveType::dcDc || supply.inputSiemens <= 0)
+			continue;
+		auto &bus{readings[static_cast<std::size_t>(supply.config.input)]};
+		bus.loadCurrent += supply.inputSiemens * bus.voltage;
+	}
+}
+
+double LowVoltageCircuit::Grid::updateCurrents()
+{
+	for (auto const &unit : units)
+		unit.circuit->updateCurrents(unit.batteryOn);
+	for (auto &cable : cables)
+	{
+		auto const index{static_cast<std::size_t>(cable.bus)};
+		auto &first{units[cable.first].circuit->readings[index]};
+		auto &second{units[cable.second].circuit->readings[index]};
+		cable.current = branchCurrent(first.voltage, second.voltage, cable.ohms);
+		first.linkCurrent += cable.current;
+		second.linkCurrent -= cable.current;
+	}
+	double error{};
+	for (auto const &unit : units)
+		error = std::max(error, unit.circuit->residual());
+	return error;
+}
+
+double LowVoltageCircuit::residual() const
+{
 	double error{};
 	for (auto const &bus : readings)
 	{
@@ -375,7 +434,9 @@ bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 		auto const amps{branchCurrent(branch.emf, volts, branch.resistance)};
 		if (!branch.allowReverse && amps < 0 && branch.region != Region::blocked)
 		{
-			branch.region = Region::blocked;
+			// A change between the two clamps must first test the droop line.
+			// Jumping directly between zero and rated current can oscillate forever.
+			branch.region = branch.region == Region::limited ? Region::linear : Region::blocked;
 			changed = true;
 		}
 	}
@@ -392,7 +453,7 @@ bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 		// when reconstructing current from the voltage loses a few ulps.
 		if (branch.region != Region::blocked && std::abs(amps - branch.currentLimit) < currentTolerance * 0.01)
 			continue;
-		auto const region{amps > branch.currentLimit ? Region::limited : Region::linear};
+		auto const region{branch.region != Region::blocked && amps > branch.currentLimit ? Region::limited : Region::linear};
 		if (region != branch.region)
 		{
 			branch.region = region;
@@ -402,57 +463,64 @@ bool LowVoltageCircuit::selectRegions(bool const batteryOn)
 	return changed;
 }
 
-bool LowVoltageCircuit::settle(bool const batteryOn, unsigned const iterationLimit)
+bool LowVoltageCircuit::Grid::settle()
 {
 	// Start at the upper voltage bound to find the high-voltage operating point of a power load.
 	double upper{};
-	for (auto &branch : branches)
+	std::vector<LowVoltageReading *> buses;
+	for (auto const &unit : units)
 	{
-		if (!branch.pack)
-			branch.region = (branch.oneWay || (branch.kind == Kind::motor && branch.faults.shortOhms == 0)) ? Region::blocked : Region::linear;
-		if (branch.Conducts(batteryOn) && branch.region != Region::blocked)
-			upper = std::max(upper, branch.emf);
+		for (auto &branch : unit.circuit->branches)
+		{
+			if (!branch.pack)
+				branch.region = (branch.oneWay || (branch.kind == Kind::motor && branch.faults.shortOhms == 0)) ? Region::blocked : Region::linear;
+			if (branch.Conducts(unit.batteryOn) && branch.region != Region::blocked)
+				upper = std::max(upper, branch.emf);
+		}
+		for (auto &bus : unit.circuit->readings)
+			buses.push_back(&bus);
 	}
-	for (auto &bus : readings)
-		bus.voltage = upper;
+	for (auto *bus : buses)
+		bus->voltage = upper;
 
-	Voltages previous{};
+	std::vector<double> previous(buses.size());
+	std::vector<double> before(buses.size());
 	bool extrapolate{};
 	for (unsigned iteration = 0; iteration < iterationLimit; ++iteration)
 	{
 		// Near current saturation a constant-power load may have no upper root.
-		// Spend the remaining budget approaching the resistive region from below.
 		if (iterationLimit >= 8 && iteration == iterationLimit / 2)
 		{
-			for (auto &bus : readings)
-				bus.voltage = 0;
+			for (auto *bus : buses)
+				bus->voltage = 0;
 			extrapolate = false;
 		}
-		Voltages before{};
-		std::ranges::transform(readings, before.begin(), &LowVoltageReading::voltage);
-		++balance.iterations;
-		updateVoltages(batteryOn);
-		if (selectLinkRegions(batteryOn))
+		std::ranges::transform(buses, before.begin(), &LowVoltageReading::voltage);
+		for (auto const &unit : units)
+			++unit.circuit->balance.iterations;
+		updateVoltages();
+		if (std::ranges::any_of(units, [](Unit const &u) { return u.circuit->selectLinkRegions(u.batteryOn); }))
 		{
 			extrapolate = false;
 			continue;
 		}
-		auto const error{updateCurrents(batteryOn)};
+		auto const error{updateCurrents()};
 		if (!std::isfinite(error))
 			return false;
-		if (selectRegions(batteryOn))
+		if (std::ranges::any_of(units, [](Unit const &u) { return u.circuit->selectRegions(u.batteryOn); }))
 		{
 			extrapolate = false;
 			continue;
 		}
 		if (error <= currentTolerance)
 		{
-			balance.maxResidual = std::max(balance.maxResidual, error);
+			for (auto const &unit : units)
+				unit.circuit->balance.maxResidual = std::max(unit.circuit->balance.maxResidual, error);
 			return true;
 		}
-		for (std::size_t i = 0; i < busCount; ++i)
+		for (std::size_t i = 0; i < buses.size(); ++i)
 		{
-			auto &volts{readings[i].voltage};
+			auto &volts{buses[i]->voltage};
 			auto const delta{volts - before[i]};
 			if (extrapolate)
 				volts = accelerated(volts, delta, previous[i], upper);
