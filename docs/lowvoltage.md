@@ -2,8 +2,9 @@
 
 A vehicle with an empty `LowVoltageSupply::Circuit()` and no jumpers keeps the original
 battery drain, converter and train supply behaviour. Registering the first
-branch or train wire selects the network solver. No existing vehicle definition enables
-it. Configure the circuit in C++ before the first vehicle step.
+branch or train wire selects the network solver. Use the optional
+[LowVoltage table](#stage-15-vehicle-definitions) in the vehicle definition
+or configure the circuit in C++ before the first vehicle step.
 
 | Bus | Measurement | Existing vehicle access |
 | --- | --- | --- |
@@ -666,7 +667,7 @@ contact state. Shorter transients may occur between log samples. Existing
 
 ## Stage 12. Faults and protection
 
-Apply damage explicitly in C++ between simulation steps. It remains in
+Set initial faults in the vehicle definition or apply damage in C++ between simulation steps. It remains in
 effect until cleared. Normal switch commands, the contactor program and a
 converter restart cannot clear it. An unsuccessful fault request returns
 false without changing the branch. Call `UpdateCircuit` to refresh the
@@ -738,8 +739,8 @@ manufacturer-specific time-current curve.
 
 ## Stage 13. Vehicle supplies and train wires
 
-These definitions are opt-in C++ wiring. The numbers below are circuit
-tests. No existing vehicle file selects them.
+These C++ examples use synthetic circuit parameters. Stage 15 gives the
+corresponding vehicle definition syntax.
 
 ### Battery banks and cranking
 
@@ -968,3 +969,129 @@ sums of battery voltage samples matched to eight decimal places.
 These timings cover electrical updates only. Full AI traffic and rendered
 frame rates require a local game installation and a scenery with the
 corresponding vehicle wiring.
+
+## Stage 15. Vehicle definitions
+
+The [complete EU07 example](4e_v1/4e.fiz) uses the
+[4E test definition](../tests/unit/data/fiz/4e_v1/4e.json) and the NiFe
+curve checked in stage 14. For a matching 4E definition, copy just the block
+from `LowVoltage:` through `END-LV` after the last closed table. Keep the
+vehicle's existing `Light:`, `Power:`, `Cntrl.` and `RList:` sections.
+The example is a test profile. The loads, machine constants, compressor,
+valve arrangement and winding groups are estimates. Replace these with
+vehicle measurements and the actual switching diagram before calibration.
+
+A minimal 24 V example follows. The existing `Light:` line should contain
+`LMaxVoltage=24`. This remains the nominal vehicle voltage. The model
+calculates the instantaneous terminal voltage.
+
+```text
+LowVoltage:
+Battery Model=LeadAcid Cells=12 Ah=100 SOC=0.75 R0=0.0006 Rp=0.0002 Tau=25 MinV=1.7 MaxV=2.5 PeakA=150 ChargeA=60 Efficiency=0.9 OCV=0:1.9,0.5:2.02,1:2.12
+Link From=Battery To=Control R=0.04 Fuse=60
+Load Type=Current A=4 Knee=15
+END-LV
+```
+
+With the battery switch on, the 4 A load causes a 0.16 V cable drop above
+15 V. Opening the switch breaks the link. A load directly on `Bus=Battery`
+would keep drawing current. The traction battery in `Power:` and `AccuOCV:`
+has independent state, current limits and protection.
+
+### Reading a table
+
+Use one block per vehicle, one row per line and case-sensitive
+`Key=Value` pairs separated by spaces or tabs. Put comments on separate
+lines beginning with `//`. Use a decimal point, no unit suffixes and
+`Yes` or `No` for switches (default `No`). Define names before referring
+to them. Each optional branch `Id` is unique. A winding template has its
+own name space. A failed load reports the row within the table, starting
+at 1 after the header. The end row checks the whole contactor program.
+Reloading a valid table builds fresh state. Removing the block restores
+the legacy model. Existing definitions need no edits.
+
+- Buses are `Battery`, `Control`, `Converter`, `Starter`, `Auxiliary`,
+  `Electronics` and `TrainLine`. The usual `Bus` default is `Control`.
+- Use V, A, W, ohms, H, s, Ah, °C and SI mechanical units. `Fuse` is the
+  rated current. Omit it for an unfused branch where permitted. Optional
+  `I2t` selects a positive melting integral in A²s for a fitted fuse.
+- `Link` takes `From To R` and optional `Fuse`. `Jumpers` takes the positive
+  local half-resistance of either or both train wires as `Control` and
+  `Converter`. The vehicle couplers still have to carry the corresponding
+  power flags. A through-wired car can have only the jumper row.
+
+### Battery rows
+
+Each `Battery` adds a series string to `Bus=Battery` by default. Repeat
+the row for another string. Keep a positive `Light: LMaxVoltage` for the
+main bank. Supply the following fields on the same line.
+
+| Fields | Meaning |
+| --- | --- |
+| `Model Cells Ah SOC` | `LeadAcid`, `NiFe` or `NiCd`, series cell count, rated capacity and initial fraction from 0 to 1 |
+| `R0 MinV MaxV PeakA ChargeA` | Cell ohmic resistance, cell voltage limits, discharge and charge current limits of the string |
+| `OCV` | Comma-separated `SOC:voltsPerCell` pairs from 0 to 1 with strictly increasing SOC and nondecreasing voltage |
+| `Rp Tau Efficiency` | Lead-acid polarization resistance per cell, time constant and charge efficiency |
+| `Rd1 Td1 Rd2 Td2 Rc1 Tc1 Rc2 Tc2` | Nickel cell fast and slow resistance/time pairs for discharge and charge |
+| `EffEmpty EffFull` | Nickel charge efficiency at the two ends of the SOC range |
+| `Leak LeakTemp` | Optional nickel daily self-discharge fraction at 20 °C and logarithmic slope per K |
+| `Temp Ambient CapacitySOH ResistanceSOH` | Optional initial and ambient temperature, remaining capacity fraction and resistance multiplier. Defaults are 20 °C, initial temperature, 1 and 1 |
+| `RTemp HeatCapacity Conductance ColdSlope` | Optional resistance slope per K, pack J/K, W/K to ambient and unavailable capacity fraction per K below 20 °C. These default to zero |
+
+### Sources and consumers
+
+| Row | Parameters |
+| --- | --- |
+| `Rotary` | `J Drag Km Rm Kg Rg V A FieldTime Decay` for inertia, viscous drag, motor and generator constant/resistance pairs, regulation and field dynamics. Output is on `Converter`. Optional `FieldA` and `Reverse` |
+| `Supply` | `Drive Bus V R A Efficiency CutIn Rated`. Drive is `Diesel`, `Axle`, `Static` or `DCDC`. Use rpm for shafts and volts for converters. DC/DC also requires `Input` bus |
+| `Charger` | `Source Type FeederR CableR Fuse`. Source names a converter branch by Id. Optional `Limit` in A. `Type=BR` requires `Coil PickupV ReverseA Trip` and a reversible machine. `Diode` needs `Drop` in V. `Electronic` needs a positive `Limit` |
+| `Starter` | `Bus R` for the cranking motor and leads |
+| `Compressor` | `Coil R K J Friction Displacement Efficiency Tank Fuse CutIn CutOut`. Displacement in m³/rad, tank in m³, thresholds in gauge bar |
+| `Valve` | `Coil End` for `Front`, `Rear` or `Common` pantograph air valves |
+| `Load` | `Type=Resistor R`, `Current A Knee`, `Power W Knee`, `Bulb V W Cold Tau` (optional `Exponent`, default 3.4), or `Motor V R K J Torque`. Cold is the cold/hot resistance ratio and Knee the voltage below which demand becomes resistive |
+
+The charger adds both links from converter to control and from control to
+battery. Adding a parallel link can bypass isolation or protection.
+
+A load with no `Device` is continuously connected. Wire switched loads
+to a single device per channel. `Front` and `Rear` use the individual
+light flag as `Channel` (white left, top, right are 1, 4, 16 and red left,
+right are 2, 32). `Cab` takes cab index 0, 1 or 2. Other devices use 0.
+
+- `Bulb` or `Power` drives those lights and `Compartment`, `Instruments`,
+  `HaslerBacklight`, `CA` and `SHP`. Only the Hasler illumination follows
+  the instrument switch. The speed indication remains independent.
+- `WindowHeat` takes a resistor, `Wipers` a motor and `ETCS` a power load.
+- `Security`, `Alarm`, `Radio`, `RadioRx`, `RadioTx` and `Doors` take a
+  resistor, current or power load. Receive/transmit power is additional
+  to the radio's idle consumption.
+
+### Switching and initial faults
+
+`Winding Name V R L Pickup Dropout Close Open` defines a reusable template.
+Pickup and dropout are currents. Close and open are delays. Optional
+`Economizer` and `ContactR` are resistances. `Starting=Yes` uses the
+controller interval. `Coil Id Coil` installs an independent winding
+using that template. Charger, valve and compressor rows instantiate their
+own windings directly. A `Contact` takes the installed coil Id as `Coil`,
+plus `From To R` and optional `NC=Yes`.
+
+`Position At=main:shunt On=K1,K2` gives the complete set of energized
+coils. Use `-` for an empty list. Include `Position At=0:0 On=-`. Adjacent
+`Phase` rows for a given `From` and `To` describe one transition. Each
+has a complete `On` set and an absolute `End` fraction from 0 to 1.
+Optional `Closed` and `Open` lists are interlocks. In the 4E example the
+28 → 29 transition releases the series and bypass groups in the first
+half and requests the parallel group only after both open. All concurrent
+coils share the interval from `SCDelay` or `SCDDelay`. A slow or failed
+coil can delay the simulated contacts. Traction still follows the
+existing controller.
+
+Initial faults include `CellShort=Yes` on a battery, `Open=Yes` on a
+battery, winding branch or generator, `ExtraR` on a link, `ShortR` on
+a load, `Excitation=Low|High|Loss` on a rotary converter and
+`FailedBR=Yes` on the reverse-current relay. A welded contact requires
+a closed armature at run time.
+
+Run `tests/unit/eu07_unit_tests --test-case="fiz LV:*"` from the build
+directory for the [file and circuit tests](../tests/unit/test_fiz_lowvoltage.cpp).

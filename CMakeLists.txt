@@ -1025,6 +1025,7 @@ set(CORE_SOURCES
 "physics/components/electrics.cpp"
 "physics/components/fizparser.cpp"
 "physics/components/fizsections.cpp"
+"physics/components/fizlowvoltage.cpp"
 "physics/components/pneumatics.cpp"
 "physics/components/securitysystem.cpp"
 "physics/components/atp.cpp"

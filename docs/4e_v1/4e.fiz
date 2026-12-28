@@ -1,0 +1,193 @@
+// EU07 4E auxiliary circuit example. Base vehicle from tests/unit/data/fiz/4e_v1/4e.json.
+// Estimated loads and illustrative switching states. See docs/lowvoltage.md.
+Param. Category=train M=80000 Mred=16000 Vmax=125 PWR=2000 SandCap=500
+Load: MaxLoad=52 LoadQ=pieces LoadAccepted=pantstate LoadSpeed=1 UnLoadSpeed=0.1
+Dimensions: L=15.915 H=4.348 W=2.903 Cx=0.38
+Wheels: D=1.250 AIM=2000 Tw=1.435 Axle=Bo'Bo' Ad=3.05 Bd=8.55 Rmin=80 BearingType=Roll
+Brake: BrakeValve=LSt NBpA=4 MBF=85.0 MaxBP=4.0 MaxASBP=1.1 RM=0.635 BCN=8 BCR=0.1143 BCD=0.05 BCM=5.18 Vv=0.828 MinCP=7.0 MaxCP=8.7 BCS=1 BSA=0.5 BM=P10-Bgu BVV=278 CompressorSpeed=0.0566 BRE=0.9
+BuffCoupl. CType=Screw kB=9200 DmaxB=0.15 FmaxB=740 kC=4800 DmaxC=0.15 FmaxC=780 beta=0.58 AllowedFlag=103 ControlType=4e
+Cntrl. BrakeSystem=Pneumatic BCPN=6 BDelay1=15 BDelay2=7 BDelay3=39 BDelay4=17 ASB=Manual LocalBrake=PneumaticBrake DynamicBrake=Passive MCPN=43 SCPN=6 AutoRelay=No IniCDelay=0.5 SCDelay=0.26 SCDDelay=0.05 BrakeDelays=GPR BrakeHandle=FV4a LocBrakeHandle=FD1 MotorBlowersStart=Converter
+-1 0.6 -1 12 Pneumatic
+0 0.5 -1 9 Pneumatic
+1 0.43 -1 9 Pneumatic
+2 0.40 -1 9 Pneumatic
+3 0.37 -1 9 Pneumatic
+4 0.34 -1 9 Pneumatic
+5 0.28 -1 9 Pneumatic
+6 0 -1 18 Pneumatic
+
+Security: AwareSystem=Active,CabSignal AwareMinSpeed=10 AwareDelay=60 SoundSignalDelay=3 MaxHoldTime=1.0 EmergencyBrakeDelay=4 RadioStop=Yes
+Light: Light=Generator LGeneratorEngine=ElectricSeriesMotor LMaxVoltage=110 LMaxCurrent=155
+Clima: Heating=Main
+Power: EnginePower=CurrentCollector CollectorsNo=2 MaxVoltage=3600 MaxCurrent=1250 MinH=0.48 MaxH=2.5 CSW=1.4 MinV=1900 MinPress=3.5 MaxPress=5.0 PhysicalLayout=3
+Engine: EngineType=ElectricSeriesMotor Volt=1500 Trans=18:79 WindingRes=0.14 nmax=2390 MotorBlowersSpeed=-1310
+MotorParamTable0:
+0 21.8 105 0.11 140.9 105 0.11
+1 20.22 140 0.07 130.7 140 0.07
+2 21.06 190 0.09 136.2 190 0.09
+3 23.95 160 0.25 154.8 160 0.25
+4 21.73 255 0.16 140.5 255 0.16
+5 24.66 170 0.35 159.4 170 0.35
+6 23 800 0.02 148.7 800 0.02
+END-MPT
+Circuit: CircuitRes=0.5 ImaxLo=600 ImaxHi=750 IminLo=350 IminHi=470
+RList: Size=43 RVent=Automatic RVentnmax=3300 RVentCutOff=0.2
+0 0 0 0 0
+1 24.891 1 4 0
+2 16.821 1 4 0
+3 12.301 1 4 0
+4 9.771 1 4 0
+5 8.111 1 4 0
+6 6.915 1 4 0
+7 6.481 1 4 0
+8 6.047 1 4 0
+9 5.629 1 4 0
+10 5.211 1 4 0
+11 4.827 1 4 0
+12 4.443 1 4 0
+13 4.099 1 4 0
+14 3.755 1 4 0
+15 3.442 1 4 0
+16 3.129 1 4 0
+17 2.838 1 4 0
+18 2.547 1 4 0
+19 2.286 1 4 0
+20 2.025 1 4 0
+21 1.780 1 4 0
+22 1.535 1 4 0
+23 1.275 1 4 0
+24 1.095 1 4 0
+25 0.775 1 4 0
+26 0.525 1 4 0
+27 0.275 1 4 0
+28 0.000 1 4 0
+29 5.44 2 2 0
+30 4.41 2 2 0
+31 3.85 2 2 0
+32 3.29 2 2 0
+33 2.82 2 2 0
+34 2.36 2 2 0
+35 1.93 2 2 0
+36 1.56 2 2 0
+37 1.21 2 2 0
+38 0.89 2 2 0
+39 0.61 2 2 0
+40 0.34 2 2 0
+41 0.21 2 2 0
+42 0.10 2 2 0
+43 0.00 2 2 0
+END-RL
+
+LowVoltage:
+// EU07 NiFe C5 reference. OCV is in volts per cell.
+Battery Model=NiFe Cells=72 Ah=60 SOC=0.8 Temp=20 R0=0.00325 MinV=1 MaxV=1.8 PeakA=80 ChargeA=25 Rd1=0.0025 Td1=15 Rd2=0.003 Td2=140 Rc1=0.005 Tc1=15 Rc2=0.01025 Tc2=187 EffEmpty=0.95 EffFull=0.55 Leak=0.01 RTemp=0.015 LeakTemp=0.04 OCV=0:1.105,0.05:1.23,0.2:1.28,0.5:1.318,0.8:1.33,1:1.385
+
+// Charger includes the battery lead and the feeder. Do not duplicate them with Link.
+Rotary Id=MG J=1.2 Drag=0.03 Km=18 Rm=60 Kg=0.95 Rg=0.09 V=110 A=80 FieldTime=0.25 Decay=3 Reverse=Yes
+Winding Name=BAC V=110 R=110 L=2.2 Pickup=0.7 Dropout=0.2 Close=0.05 Open=0.03 Economizer=110 ContactR=0.001
+Charger Source=MG Type=BR FeederR=0.1 CableR=0.1 Fuse=60 PickupV=103 ReverseA=12 Trip=0.015 Limit=15 Coil=BAC
+
+// Pantograph air supply
+Winding Name=Pump V=100 R=100 L=2 Pickup=0.7 Dropout=0.2 Close=0.05 Open=0.03 ContactR=0.001
+Compressor Coil=Pump R=1.8 K=0.4 J=0.05 Friction=1 Displacement=0.00004 Efficiency=0.6 Tank=0.1 Fuse=60 CutIn=4.2 CutOut=4.8
+Winding Name=EV V=100 R=400 L=8 Pickup=0.17 Dropout=0.05 Close=0.05 Open=0.03
+Valve End=Front Id=EV1 Coil=EV
+Valve End=Rear Id=EV2 Coil=EV
+Valve End=Common Id=EV0 Coil=EV
+
+// Standing control load and individually switched equipment
+Load Type=Current A=3 Knee=50
+Load Device=Security Type=Power W=12 Knee=65
+Load Device=Alarm Type=Power W=8 Knee=65
+Load Device=Radio Type=Power W=15 Knee=65
+Load Device=RadioRx Type=Power W=5 Knee=65
+Load Device=RadioTx Type=Power W=40 Knee=65
+Load Device=Wipers Type=Motor V=110 R=12 K=0.45 J=0.02 Torque=0.24
+Load Device=WindowHeat Type=Resistor R=60.5
+Load Device=Front Channel=1 Type=Bulb V=110 W=100 Cold=0.12 Tau=0.09
+Load Device=Front Channel=4 Type=Bulb V=110 W=100 Cold=0.12 Tau=0.09
+Load Device=Front Channel=16 Type=Bulb V=110 W=100 Cold=0.12 Tau=0.09
+Load Device=Front Channel=2 Type=Bulb V=110 W=15 Cold=0.12 Tau=0.09
+Load Device=Front Channel=32 Type=Bulb V=110 W=15 Cold=0.12 Tau=0.09
+Load Device=Rear Channel=1 Type=Bulb V=110 W=100 Cold=0.12 Tau=0.09
+Load Device=Rear Channel=4 Type=Bulb V=110 W=100 Cold=0.12 Tau=0.09
+Load Device=Rear Channel=16 Type=Bulb V=110 W=100 Cold=0.12 Tau=0.09
+Load Device=Rear Channel=2 Type=Bulb V=110 W=15 Cold=0.12 Tau=0.09
+Load Device=Rear Channel=32 Type=Bulb V=110 W=15 Cold=0.12 Tau=0.09
+Load Device=Cab Channel=0 Type=Bulb V=110 W=25 Cold=0.12 Tau=0.09
+Load Device=Cab Channel=1 Type=Bulb V=110 W=25 Cold=0.12 Tau=0.09
+Load Device=Cab Channel=2 Type=Bulb V=110 W=25 Cold=0.12 Tau=0.09
+Load Device=Instruments Type=Bulb V=110 W=12 Cold=0.12 Tau=0.09
+Load Device=HaslerBacklight Type=Bulb V=110 W=5 Cold=0.12 Tau=0.09
+Load Device=CA Type=Bulb V=110 W=5 Cold=0.12 Tau=0.09
+Load Device=SHP Type=Bulb V=110 W=5 Cold=0.12 Tau=0.09
+
+// Illustrative group loads only. These are not EU07 schematic identifiers.
+Winding Name=Start V=110 R=220 L=2.2 Pickup=0.30 Dropout=0.08 Close=0.05 Open=0.03 Starting=Yes
+Coil Id=L1 Coil=Start
+Coil Id=L2 Coil=Start
+Coil Id=Series Coil=Start
+Coil Id=Parallel Coil=Start
+Coil Id=Bypass Coil=Start
+Coil Id=Field Coil=Start
+Position At=0:0 On=-
+Position At=1:0 On=L1,L2,Series
+Position At=2:0 On=L1,L2,Series
+Position At=3:0 On=L1,L2,Series
+Position At=4:0 On=L1,L2,Series
+Position At=5:0 On=L1,L2,Series
+Position At=6:0 On=L1,L2,Series
+Position At=7:0 On=L1,L2,Series
+Position At=8:0 On=L1,L2,Series
+Position At=9:0 On=L1,L2,Series
+Position At=10:0 On=L1,L2,Series
+Position At=11:0 On=L1,L2,Series
+Position At=12:0 On=L1,L2,Series
+Position At=13:0 On=L1,L2,Series
+Position At=14:0 On=L1,L2,Series
+Position At=15:0 On=L1,L2,Series
+Position At=16:0 On=L1,L2,Series
+Position At=17:0 On=L1,L2,Series
+Position At=18:0 On=L1,L2,Series
+Position At=19:0 On=L1,L2,Series
+Position At=20:0 On=L1,L2,Series
+Position At=21:0 On=L1,L2,Series
+Position At=22:0 On=L1,L2,Series
+Position At=23:0 On=L1,L2,Series
+Position At=24:0 On=L1,L2,Series
+Position At=25:0 On=L1,L2,Series
+Position At=26:0 On=L1,L2,Series
+Position At=27:0 On=L1,L2,Series
+Position At=28:0 On=L1,L2,Series,Bypass
+Position At=28:1 On=L1,L2,Series,Bypass,Field
+Position At=28:2 On=L1,L2,Series,Bypass,Field
+Position At=28:3 On=L1,L2,Series,Bypass,Field
+Position At=28:4 On=L1,L2,Series,Bypass,Field
+Position At=28:5 On=L1,L2,Series,Bypass,Field
+Position At=28:6 On=L1,L2,Series,Bypass,Field
+Position At=29:0 On=L1,L2,Parallel
+Position At=30:0 On=L1,L2,Parallel
+Position At=31:0 On=L1,L2,Parallel
+Position At=32:0 On=L1,L2,Parallel
+Position At=33:0 On=L1,L2,Parallel
+Position At=34:0 On=L1,L2,Parallel
+Position At=35:0 On=L1,L2,Parallel
+Position At=36:0 On=L1,L2,Parallel
+Position At=37:0 On=L1,L2,Parallel
+Position At=38:0 On=L1,L2,Parallel
+Position At=39:0 On=L1,L2,Parallel
+Position At=40:0 On=L1,L2,Parallel
+Position At=41:0 On=L1,L2,Parallel
+Position At=42:0 On=L1,L2,Parallel
+Position At=43:0 On=L1,L2,Parallel,Bypass
+Position At=43:1 On=L1,L2,Parallel,Bypass,Field
+Position At=43:2 On=L1,L2,Parallel,Bypass,Field
+Position At=43:3 On=L1,L2,Parallel,Bypass,Field
+Position At=43:4 On=L1,L2,Parallel,Bypass,Field
+Position At=43:5 On=L1,L2,Parallel,Bypass,Field
+Position At=43:6 On=L1,L2,Parallel,Bypass,Field
+Phase From=28:0 To=29:0 End=0.5 On=L1,L2 Open=Series,Bypass
+Phase From=28:0 To=29:0 End=1 On=L1,L2,Parallel Closed=Parallel
+Phase From=29:0 To=28:0 End=0.5 On=L1,L2 Open=Parallel
+Phase From=29:0 To=28:0 End=1 On=L1,L2,Series,Bypass Closed=Series,Bypass
+END-LV

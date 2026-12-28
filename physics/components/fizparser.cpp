@@ -1046,6 +1046,8 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 	std::map<std::string, std::string, std::less<>> fizlines;
 	std::string inputline;
 	BatteryInput battery;
+	std::vector<std::string> lowVoltageRows;
+	bool readingLowVoltage{};
 	while (fizparser.ok())
 	{
 
@@ -1073,6 +1075,19 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 			continue;
 		}
 
+		std::string_view auxiliary{inputline};
+		auxiliary.remove_prefix(std::min(auxiliary.find_first_not_of(" \t"), auxiliary.size()));
+		if (readingLowVoltage || auxiliary.starts_with("LowVoltage:") || auxiliary.starts_with("END-LV"))
+		{
+			startBPT = false;
+			if (auxiliary.empty() || auxiliary.starts_with("//"))
+				continue;
+			auxiliary = auxiliary.substr(0, auxiliary.find_last_not_of(" \t") + 1);
+			readingLowVoltage = auxiliary != "END-LV";
+			lowVoltageRows.emplace_back(auxiliary);
+			continue;
+		}
+
 		if (issection("Power:", inputline))
 		{
 			++battery.powerLines;
@@ -1094,7 +1109,7 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 		LoadFIZ_TableRow(inputline, battery);
 	} // while line
 	loadFizCircuit(fizlines);
-	if (!battery.apply(*this, fizlines))
+	if (!battery.apply(*this, fizlines) || !lowVoltage.LoadDefinition(lowVoltageRows))
 		ConversionError = 1;
 	// Operacje na zebranych parametrach - przypisywanie do wlasciwych zmiennych i ustawianie
 	// zaleznosci

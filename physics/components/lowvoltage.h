@@ -15,6 +15,9 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/lowvoltagecircuit.h"
 #include "physics/vehicletypes.h"
 
+#include <span>
+#include <string>
+
 namespace physics
 {
 
@@ -34,6 +37,9 @@ class LowVoltageSupply
 		double converterJumperOhms{}; // local half of the 110 V wire
 	};
 	Config config;
+
+	// Replace a previous .fiz network only after the entire table has validated.
+	bool LoadDefinition(std::span<std::string const> rows);
 
 	// Registering the first branch selects the local bus model for this vehicle.
 	[[nodiscard]] LowVoltageCircuit &Circuit() { return circuit; }
@@ -162,6 +168,7 @@ class LowVoltageSupply
 	LowVoltageCircuit circuit;
 	LowVoltageMeters meters;
 	bool circuitSettled{true};
+	bool fromDefinition{};
 	bool batteryOn{false};
 	double batteryVoltage{0.0};
 	bool power110vAvailable{false};
