@@ -41,9 +41,25 @@ struct Node
 	double total{};
 };
 
-using Network = std::vector<Node>;
+// Single-vehicle solves are the common case. Keep their work arrays on the stack.
+// Larger electrically connected groups retain exactly the same nodal equations.
+template <class T, std::size_t N = busCount>
+struct WorkArray
+{
+	std::array<T, N> local{};
+	std::vector<T> group;
+	[[nodiscard]] std::span<T> values(std::size_t const count)
+	{
+		if (count <= N)
+			return std::span{local}.first(count);
+		group.resize(count);
+		return group;
+	}
+};
 
-void eliminate(Network &nodes, std::size_t const index)
+using Network = std::span<Node>;
+
+void eliminate(Network nodes, std::size_t const index)
 {
 	auto &node{nodes[index]};
 	node.total = node.ground;
@@ -63,22 +79,23 @@ void eliminate(Network &nodes, std::size_t const index)
 	}
 }
 
-std::vector<double> voltages(Network &nodes)
+void solveVoltages(Network nodes)
 {
 	for (std::size_t i = 0; i < nodes.size(); ++i)
 		eliminate(nodes, i);
-	std::vector<double> result(nodes.size());
 	for (auto i = nodes.size(); i > 0; --i)
 	{
-		auto const &node{nodes[i - 1]};
+		auto &node{nodes[i - 1]};
 		if (node.total == 0)
-			continue; // floating island with no source
+		{
+			node.injection = 0; // floating island
+			continue;
+		}
 		auto current{node.injection};
 		for (auto j = i; j < nodes.size(); ++j)
-			current += node.links[j] * result[j];
-		result[i - 1] = current / node.total;
+			current += node.links[j] * nodes[j].injection;
+		node.injection = current / node.total; // reuse the eliminated RHS for the solution
 	}
-	return result;
 }
 
 double branchCurrent(double const from, double const to, double const resistance)
@@ -225,10 +242,12 @@ double LowVoltageCircuit::conductance(Branch const &branch, double const volts) 
 void LowVoltageCircuit::Grid::updateVoltages()
 {
 	auto const size{units.size() * busCount};
-	Network nodes(size);
-	std::vector<double> links(size * size);
+	WorkArray<Node> rows;
+	WorkArray<double, busCount * busCount> matrix;
+	auto const nodes{rows.values(size)};
+	auto const links{matrix.values(size * size)};
 	for (std::size_t i = 0; i < size; ++i)
-		nodes[i].links = std::span{links}.subspan(i * size, size);
+		nodes[i].links = links.subspan(i * size, size);
 	for (std::size_t index = 0; index < units.size(); ++index)
 	{
 		auto const &net{*units[index].circuit};
@@ -275,9 +294,9 @@ void LowVoltageCircuit::Grid::updateVoltages()
 		auto const b{nodeIndex(cable.second, cable.bus)};
 		nodes[std::min(a, b)].links[std::max(a, b)] += 1 / cable.ohms;
 	}
-	auto const result{voltages(nodes)};
-	for (std::size_t i = 0; i < result.size(); ++i)
-		units[i / busCount].circuit->readings[i % busCount] = {result[i]};
+	solveVoltages(nodes);
+	for (std::size_t i = 0; i < nodes.size(); ++i)
+		units[i / busCount].circuit->readings[i % busCount] = {nodes[i].injection};
 }
 
 void LowVoltageCircuit::updateCurrents(bool const batteryOn)
@@ -467,7 +486,15 @@ bool LowVoltageCircuit::Grid::settle()
 {
 	// Start at the upper voltage bound to find the high-voltage operating point of a power load.
 	double upper{};
-	std::vector<LowVoltageReading *> buses;
+	struct Sample
+	{
+		LowVoltageReading *bus{};
+		double before{};
+		double previous{};
+	};
+	WorkArray<Sample> samples;
+	auto const buses{samples.values(units.size() * busCount)};
+	std::size_t next{};
 	for (auto const &unit : units)
 	{
 		for (auto &branch : unit.circuit->branches)
@@ -478,24 +505,23 @@ bool LowVoltageCircuit::Grid::settle()
 				upper = std::max(upper, branch.emf);
 		}
 		for (auto &bus : unit.circuit->readings)
-			buses.push_back(&bus);
+			buses[next++].bus = &bus;
 	}
-	for (auto *bus : buses)
-		bus->voltage = upper;
+	for (auto const &sample : buses)
+		sample.bus->voltage = upper;
 
-	std::vector<double> previous(buses.size());
-	std::vector<double> before(buses.size());
 	bool extrapolate{};
 	for (unsigned iteration = 0; iteration < iterationLimit; ++iteration)
 	{
 		// Near current saturation a constant-power load may have no upper root.
 		if (iterationLimit >= 8 && iteration == iterationLimit / 2)
 		{
-			for (auto *bus : buses)
-				bus->voltage = 0;
+			for (auto const &sample : buses)
+				sample.bus->voltage = 0;
 			extrapolate = false;
 		}
-		std::ranges::transform(buses, before.begin(), &LowVoltageReading::voltage);
+		for (auto &sample : buses)
+			sample.before = sample.bus->voltage;
 		for (auto const &unit : units)
 			++unit.circuit->balance.iterations;
 		updateVoltages();
@@ -518,13 +544,13 @@ bool LowVoltageCircuit::Grid::settle()
 				unit.circuit->balance.maxResidual = std::max(unit.circuit->balance.maxResidual, error);
 			return true;
 		}
-		for (std::size_t i = 0; i < buses.size(); ++i)
+		for (auto &sample : buses)
 		{
-			auto &volts{buses[i]->voltage};
-			auto const delta{volts - before[i]};
+			auto &volts{sample.bus->voltage};
+			auto const delta{volts - sample.before};
 			if (extrapolate)
-				volts = accelerated(volts, delta, previous[i], upper);
-			previous[i] = delta;
+				volts = accelerated(volts, delta, sample.previous, upper);
+			sample.previous = delta;
 		}
 		extrapolate = !extrapolate;
 	}

@@ -1,0 +1,52 @@
+// ASF EL 16/04, 1435 mm. Original vehicle by ET22_RULZ and KroliczeQ, brake data by youBy.
+// Body dimensions, couplers, inertia, hand brake and light presets retained from asf.fiz.
+Param. Category=train M=12000 Mred=500 Vmax=6 PWR=17 SandCap=500
+Dimensions: L=3.2 H=2.800 W=3.000 Cx=0.3
+Wheels: D=0.650 AIM=200 Tw=1.435 Axle=B Ad=1.52 Bd=0 Rmin=100 BearingType=Roll
+Brake: BrakeType=Individual MBF=10.0
+BuffCoupl. CType=Screw kB=9200 DmaxB=0.15 FmaxB=740 kC=4800 DmaxC=0.15 FmaxC=780 beta=0.58 AllowedFlag=1
+
+Cntrl. BrakeSystem=Individual LocalBrake=ManualBrake ManualBrake=Yes MCPN=9 SCPN=0 SCIM=1 Camshaft=Yes AutoRelay=No IniCDelay=0.3 SCDelay=0.3 GroundRelayStart=Automatic ConverterStart=Disabled MainStart=Manual MainInitTime=0.1 BackwardsBranchesAllowed=2
+Light: Light=Accumulator LMaxVoltage=56 LMaxCurrent=155
+
+// Two 7 Pz 455 sections. Cap is C5 per section. Assume a 200 A hard limit per section.
+// Provisional OCV, ohmic and polarization parameters, voltage cutoffs and charge limits.
+Power: EnginePower=Accumulator MaxVoltage=112 Cap=455 AccuModel=LeadAcid AccuSections=2 CellsPerSection=28 AccuR0=0.0006 AccuRp=0.0002 AccuTau=25 AccuMinV=1.70 AccuResetV=1.90 AccuMaxV=2.65 AccuContinuousI=200 AccuPeakI=200 AccuOverloadTime=0 AccuChargeI=73 AccuChargeEfficiency=0.90 AccuMinSOC=0 AccuResetSOC=0.05 AccuMaxSOC=1 AccuInitialSOC=1 AccuTemperature=20
+AccuOCV:
+0.00 1.90
+0.20 1.96
+0.40 2.00
+0.60 2.04
+0.80 2.08
+1.00 2.12
+END-OCV
+
+// GFM 2609 a 34. Equivalent ratio 25.44. Assume the 140 A relay measures motor current.
+Engine: EngineType=ElectricSeriesMotor Volt=110 Trans=25:636 TransEff=0.90 WindingRes=0.182802 nmax=1400 PressureSwitch=No
+Circuit: CircuitRes=0 ImaxLo=140 ImaxHi=140
+MotorParamTable0:
+0 3.512369 107.180861 -0.146874 13.713901 14.794256  0.065627
+1 2.408937  85.012001 -0.137262 12.179412 34.699401 -0.073895
+2 1.973880  33.491804  0.000000 14.400523 47.594328  0.000000
+END-MPT
+
+// Relay R Bn Mn AutoSwitch ScndAct Ns
+// No starting rheostat. R holds Mn times the field resistance above the 2S2P baseline.
+// Positions 3, 6 and 9 are running notches. The other six are for acceleration only.
+RList: Size=9 RVent=No
+0 0.000000 0 0 0 0 1
+1 0.575622 1 2 0 0 1
+2 0.333624 1 2 0 1 1
+3 0.000000 1 2 0 2 1
+4 0.575622 1 2 0 0 2
+5 0.333624 1 2 0 1 2
+6 0.000000 1 2 0 2 2
+7 0.287811 2 1 0 0 2
+8 0.166812 2 1 0 1 2
+9 0.000000 2 1 0 2 2
+END-RL
+
+LightsList: Size=2 Wrap=No Default=1
+0 0
+256 256
+endL

@@ -1,5 +1,5 @@
 #include "doctest.h"
-#include "physics/components/auxiliarybattery.h"
+#include "eu07battery.h"
 
 #include <cmath>
 #include <limits>
@@ -13,33 +13,10 @@ using doctest::Approx;
 constexpr Battery::Connection load{Mode::discharge, 1};
 constexpr Battery::Connection charger{Mode::charging, 1};
 
-// EU07 reference: 72 cells, C5 = 60 Ah, 1.2 V mean and 1.0 V end of discharge.
-// Other parameters are estimates for testing, not a measured 4G 60H model. See docs/nickeliron.md.
-Battery::Config reference()
-{
-	Battery::Config c;
-	c.cellCount = 72;
-	c.capacityAh = 60;
-	c.ocv = {{0, 1.105}, {0.05, 1.23}, {0.2, 1.28}, {0.5, 1.318}, {0.8, 1.33}, {1, 1.385}};
-	c.cellOhmicResistance = 0.00325;
-	c.discharge = {{0.0025, 15}, {0.003, 140}};
-	c.charge = {{0.005, 15}, {0.01025, 187}};
-	c.peakCurrent = 80;
-	c.chargeCurrent = 25;
-	c.minCellVoltage = 1;
-	c.maxCellVoltage = 1.8;
-	c.efficiencyEmpty = 0.95;
-	c.efficiencyFull = 0.55;
-	c.selfDischargePerDay = 0.01;
-	c.resistanceTemperatureSlope = 0.015;
-	c.leakageTemperatureSlope = 0.04;
-	return c;
-}
-
 Battery pack(double const soc)
 {
 	Battery battery;
-	battery.config = reference();
+	battery.config = test::Eu07BatteryConfig();
 	REQUIRE(battery.Initialize(soc));
 	return battery;
 }
@@ -136,7 +113,7 @@ TEST_CASE("NiFe: self-discharge and ohmic sag reflect the configured temperature
 {
 	auto warm{pack(1)};
 	Battery cold;
-	cold.config = reference();
+	cold.config = test::Eu07BatteryConfig();
 	cold.config.temperatureC = -10;
 	REQUIRE(cold.Initialize(1));
 	Battery::Result step;
@@ -176,7 +153,7 @@ TEST_CASE("NiFe: a voltage limit before exhaustion leaves usable charge")
 TEST_CASE("NiFe: a full cell cannot accept rounding residues and can still supply current")
 {
 	Battery aux;
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.selfDischargePerDay = 0;
 	REQUIRE(aux.Initialize(0.9));
 	Battery::Result step;
@@ -210,19 +187,19 @@ TEST_CASE("NiFe: invalid data and connections cannot advance the model")
 	Battery aux;
 	Battery::Result step;
 	CHECK_FALSE(aux.Evaluate({load, 1, 1}, step));
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.charge.fast.seconds = 0;
 	CHECK_FALSE(aux.Initialize(1));
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.ocv[2].soc = 0;
 	CHECK_FALSE(aux.Initialize(1));
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.selfDischargePerDay = 1;
 	CHECK_FALSE(aux.Initialize(1));
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.efficiencyFull = 1;
 	CHECK_FALSE(aux.Initialize(1));
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	CHECK_FALSE(aux.Initialize(-0.1));
 	REQUIRE(aux.Initialize(0.5));
 	CHECK_FALSE(aux.Update({{Mode::discharge, 2}, 1, 1}, step));
@@ -267,7 +244,7 @@ TEST_CASE("NiFe: snapshots reject a different string and rejected pulses still a
 	other.config.cellCount = 24;
 	REQUIRE(other.Initialize(0.5));
 	CHECK_FALSE(other.RestoreSnapshot(aux.TakeSnapshot()));
-	other.config = reference();
+	other.config = test::Eu07BatteryConfig();
 	other.config.capacityAh = 120;
 	REQUIRE(other.Initialize(0.5));
 	CHECK_FALSE(other.RestoreSnapshot(aux.TakeSnapshot()));
@@ -330,7 +307,7 @@ TEST_CASE("NiFe and lead-acid auxiliary models use their own charge and idle law
 	c.chargeCurrent = 25;
 	c.chargeEfficiency = 0.9;
 	Battery nickel;
-	nickel.config = reference();
+	nickel.config = test::Eu07BatteryConfig();
 	nickel.config.cellCount = 20;
 	REQUIRE(lead.Initialize(0.5));
 	REQUIRE(nickel.Initialize(0.5));
@@ -354,7 +331,7 @@ TEST_CASE("NiFe and lead-acid auxiliary models use their own charge and idle law
 TEST_CASE("NiFe: worn capacity and resistance affect charging, sag and energy independently")
 {
 	Battery aux;
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.selfDischargePerDay = 0;
 	auto start{physics::BatteryStart::Fixed(0.5, 20)};
 	start.capacitySOH = {0.8, 0.8};
@@ -376,7 +353,7 @@ TEST_CASE("NiFe: worn capacity and resistance affect charging, sag and energy in
 TEST_CASE("NiFe: cold limits preserve locked charge even below the temperature threshold")
 {
 	Battery aux;
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.thermal = {1000, 5, 0.01};
 	aux.config.selfDischargePerDay = 0;
 	auto start{physics::BatteryStart::Fixed(0.1, -10)};
@@ -406,7 +383,7 @@ TEST_CASE("NiFe: cold limits preserve locked charge even below the temperature t
 TEST_CASE("NiFe: weather, random health and both RC branches survive a snapshot without a new draw")
 {
 	Battery aux;
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.thermal = {75000, 5, 0.003};
 	physics::BatteryStart start;
 	start.soc = {0.5, 0.7};
@@ -447,7 +424,7 @@ TEST_CASE("NiFe: weather, random health and both RC branches survive a snapshot 
 TEST_CASE("NiFe: heat includes polarization relaxation and excludes rejected current")
 {
 	Battery aux;
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.thermal = {10000, 0, 0};
 	aux.config.resistanceTemperatureSlope = 0;
 	REQUIRE(aux.Initialize(0.6));
@@ -467,7 +444,7 @@ TEST_CASE("NiFe: heat includes polarization relaxation and excludes rejected cur
 TEST_CASE("NiFe: dynamic temperature converges at normal physics tick sizes")
 {
 	Battery aux;
-	aux.config = reference();
+	aux.config = test::Eu07BatteryConfig();
 	aux.config.thermal = {75000, 5, 0.003};
 	REQUIRE(aux.Initialize(physics::BatteryStart::Fixed(0.7, -5)));
 	REQUIRE(aux.SetAmbientTemperature(12));

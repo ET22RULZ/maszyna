@@ -110,7 +110,8 @@ Individual devices can later implement their own dropout and restart logic.
 ## Solving and accounting
 
 1. The vehicle passes elapsed simulation time to `UpdateCircuit`. A circuit
-   with batteries, coils, bulbs or rotating machines divides long steps into intervals of at most 10 ms.
+   with batteries, coils, bulbs or rotating machines normally divides long steps
+   into intervals of at most 10 ms. See stage 14 for the isolated bank case.
    Optional `SwitchEvent` entries specify an offset in seconds, a branch
    index and its new enabled state. Supply them in time order. Changes at
    the same offset take effect together. A change at the end of the step
@@ -121,8 +122,8 @@ Individual devices can later implement their own dropout and restart logic.
    If necessary it retries from low voltage halfway through the iteration
    budget, which defaults to 64 per topology. An extrapolated trial always
    undergoes another current balance check.
-3. `CurrentLimits` and `Evaluate` check a candidate without advancing the
-   batteries. A hard pack limit opens its branch for the rest of the
+3. `Evaluate` checks the requested pulse against the current, voltage and
+   capacity limits of each section without advancing the batteries. A hard pack limit opens its branch for the rest of the
    interval. A limit reached partway through splits the interval. The
    next interval tests availability again. Instantaneous fuse trips also cause a new
    balance calculation before any energy is committed. A thermal fuse
@@ -848,3 +849,122 @@ energy dissipated in the jumpers.
 The [network tests](../tests/unit/test_lowvoltagesolver.cpp) include
 a weak primary and a remote fuse. See also the [EN57 wiring test](../tests/unit/test_auxiliaries.cpp)
 and the [ST44 cranking test](../tests/unit/test_st44.cpp).
+
+## Stage 14. Calibration and integration tests
+
+The [integration suite](../tests/unit/test_lowvoltage_integration.cpp) wires
+the vehicles in C++. The existing vehicle definitions keep their original
+behaviour. Run these commands from the build directory after building
+`eu07_unit_tests` (adjust the executable path for multi-configuration builds).
+
+```sh
+tests/unit/eu07_unit_tests --test-case="LV integration:*"
+tests/unit/eu07_unit_tests --no-skip --test-case="LV endurance:*"
+tests/unit/eu07_unit_tests --no-skip --test-case="EPA42 route:*"
+```
+
+The first command covers nine routine tests. The other commands include
+the three long electrical trials and the five existing 5 km runs with
+two through six coaches. Long trials are skipped by the default runner.
+
+### What the measurements establish
+
+The [EU07 NiFe reference](nickeliron.md) supplies the C5 targets. Both the
+cell tests and the circuit tests use [one definition](../tests/unit/eu07battery.h).
+At 20 °C the circuit draws 12 A through a 40 mΩ cable with a 60 A fuse.
+The test obtains loaded time from the cable loss divided by I²R, including
+the final partial second. Voltage and energy are measured at the battery.
+
+| C5 quantity | Reference | Circuit result |
+| --- | ---: | ---: |
+| Time | 18 000 s | 17 981.2 s |
+| Delivered charge | 60 Ah | 59.9373 Ah |
+| Mean voltage | 86.4 V | 86.422 V |
+| Last loaded sample | 72 V | 72.0019 V |
+| Energy | 5.184 kWh nominal | 5.1799 kWh |
+
+The current calibration meets the 0.2% time and mean-voltage tolerances
+and the 0.1% end-voltage tolerance. No cell parameters were retuned.
+The following operating points are simulations. The resistance values,
+load schedules and switching thresholds used for these trials require
+vehicle measurements for a field calibration.
+
+| Trial | Conditions | Result |
+| --- | --- | --- |
+| EU07 control | 12 h, 3 A, 48 Ah initially, 20 °C | 11.8497 Ah remaining, 90.0899 V on control, 3.33105 kWh delivered |
+| EU07 disconnect | 24 h at fixed temperature after a 1 s pulse | No external current, 99% of the charge at disconnection retained |
+| 93A at rest | 12 h, 560 W lighting, 396 Ah initially | 113.44 Ah remaining, 22.9824 V on control, 6.78656 kWh delivered |
+| EU07 pickup | 200 ms under a 1.65 Ω load and a 100 Ω winding at 20 °C | 82.69 V new and 77.80 V worn, only the new bank picks up the 80 V test contactor |
+
+The 93A trial uses the [wagon definition](../tests/unit/data/fiz/11xa_v2/93a.json)
+for the 24 V system, 495 Ah capacity, wheel diameter and lighting power.
+It assumes a twelve-cell lead-acid string and regulated lighting. At 20 km/h
+in reverse the axle turns at about 115 rpm and the test generator EMF is
+below battery voltage. At 40 km/h in either direction the generator powers
+the lights and charges the battery. Those speeds depend on the assumed
+generator curve.
+
+The pickup sweep covers every 10 °C from −30 through +40 °C at 80% initial
+SoC. The worn bank has 80% capacity and 1.5 times the new resistance.
+A zero bus reading during overload means the model opened the battery
+branch at its limit. The trial measures contactor pickup only.
+
+### Vehicle and time-step coverage
+
+- ET22 drives two illustrative windings together within the 260 ms up
+  and 50 ms down delays read from the 201E definition.
+- EN57 sends 10 A through two 50 mΩ jumpers. The end car loses power
+  when the second jumper opens, and the battery stops supplying that load.
+- SM42 transfers the control load to a simulated shaft generator at
+  prescribed engine speeds, then back to the battery at standstill.
+- EPA42 and ASF each use a separate test auxiliary bank. The trial
+  verifies that stepping either circuit alone debits only its own store.
+  The [ASF fixture](../tests/unit/data/asf-el16.fiz) is a test-only copy of
+  [the EL 16/04 definition](https://github.com/ET22RULZ/maszyna/blob/0fca0731f48dcc9db4712d1a945b7b1802f652f6/docs/asf_v1/asf.fiz).
+- The fleet trial runs 64 independent EU07 vehicle circuits through a
+  28–35 s interruption. The normal converter logic resumes charging when
+  power returns. Each AI power monitor reports a long interruption once.
+  This exercises the AI power checks without a scenery or train movement.
+
+The EU07 time-step trial alternates 5 s on a 3 kV line and 5 s without
+line power three times. It applies the corresponding frame duration to the
+vehicle's electrical update and retains the solver's internal steps. The
+100 Hz row is the 10 ms reference. Negative battery energy means net charge.
+
+| Updates/s | Line input (J) | Battery (J) | Final control (V) | Final SoC (%) |
+| ---: | ---: | ---: | ---: | ---: |
+| 15 | 86462.4 | −12986.0 | 95.5525 | 65.0272 |
+| 30 | 86479.4 | −13005.2 | 95.5538 | 65.0272 |
+| 60 | 86479.4 | −13005.2 | 95.5538 | 65.0272 |
+| 100 | 86464.3 | −12989.1 | 95.5528 | 65.0272 |
+| 144 | 86424.9 | −12960.6 | 95.5489 | 65.0271 |
+
+### Solver cost
+
+A single vehicle uses stack work arrays. Coupled vehicles use dynamically
+sized arrays. Back substitution reuses the nodal right-hand side.
+The storage model checks each actual pulse before commit, avoiding a
+second search for the maximum possible current.
+
+With the battery switch open, an isolated isothermal string can integrate
+relaxation and leakage over one interval, followed by a zero-time voltage
+sample. A second bank, a terminal load, another source, dynamic equipment,
+thermal evolution or a coupled group retains substeps. Switch events still
+split the update at their specified times.
+
+The timing comparison used GCC 14.2, C++20, `-O2 -DNDEBUG -ffp-contract=off`
+on the same Linux host. Each run advanced 100 independent EU07 test circuits
+for 1,000 ticks of 10 ms with a 40 mΩ cable and a 3 A load with a 50 V
+knee. One warm-up pair preceded nine alternating runs per revision.
+The table gives median microseconds per tick for all 100 vehicles. The
+sums of battery voltage samples matched to eight decimal places.
+
+| Initial condition | Stage 13 (2dca57c) | Stage 14 | Time saved |
+| --- | ---: | ---: | ---: |
+| Switch open, 80% SoC | 75.263 | 57.797 | 23.2% |
+| Switch closed, 80% SoC | 138.918 | 118.483 | 14.7% |
+| Switch closed, 20% SoC | 141.166 | 118.053 | 16.4% |
+
+These timings cover electrical updates only. Full AI traffic and rendered
+frame rates require a local game installation and a scenery with the
+corresponding vehicle wiring.

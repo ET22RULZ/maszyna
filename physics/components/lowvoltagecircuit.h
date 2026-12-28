@@ -474,6 +474,7 @@ class LowVoltageCircuit
 	[[nodiscard]] bool checkPacks(double &duration, bool &opened);
 	[[nodiscard]] bool commitPacks(double duration);
 	[[nodiscard]] StoragePort::Input inputFor(Pack const &pack, double duration) const;
+	[[nodiscard]] bool isolatedBank() const;
 	[[nodiscard]] double stepLimit() const;
 	[[nodiscard]] bool commitInterval(double duration);
 	void accept(LowVoltageCircuit &trial);

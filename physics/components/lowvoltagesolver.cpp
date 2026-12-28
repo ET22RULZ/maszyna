@@ -8,7 +8,6 @@ http://mozilla.org/MPL/2.0/.
 */
 
 #include "physics/components/lowvoltagecircuit.h"
-#include "physics/components/batterythevenin.h"
 
 #include <algorithm>
 #include <cmath>
@@ -95,13 +94,11 @@ bool LowVoltageCircuit::checkPacks(double &duration, bool &opened)
 			return false;
 		if (input.current == 0)
 			continue;
-		auto const limits{std::visit([&input](auto const &model) {
-			return model.CurrentLimits(input.connection, input.dt);
-		}, pack.model)};
-		auto const limit{input.current > 0 ? limits.discharge : limits.charge};
+		// Evaluate already checked the requested pulse against every section, including
+		// the hard current limit. Searching for the maximum possible current repeats it.
 		if (pack.trial.limitingSection && pack.trial.appliedTime > 0)
 			duration = std::min(duration, pack.trial.appliedTime);
-		else if (pack.trial.limitingSection || thevenin::AboveLimit(std::abs(input.current), limit))
+		else if (pack.trial.limitingSection)
 		{
 			branches[pack.branch].region = Region::blocked;
 			opened = true;
@@ -276,6 +273,22 @@ bool LowVoltageCircuit::Grid::advanceInterval(double seconds)
 	}
 }
 
+// With the disconnect open, one isothermal string can relax analytically for
+// the whole interval. Exclude terminal loads, other feeds and dynamic equipment.
+bool LowVoltageCircuit::isolatedBank() const
+{
+	if (packs.size() != 1 || !windings.empty() || !bulbs.empty() || !drives.empty() || pump || charger
+	    || !machines.empty() || !supplies.empty() || starter)
+		return false;
+	auto const &pack{packs.front()};
+	if (branches[pack.branch].from != Bus::battery
+	    || std::visit([](auto const &model) { return model.config.thermal.heatCapacity != 0; }, pack.model))
+		return false;
+	return std::ranges::none_of(branches, [](Branch const &branch) {
+		return !branch.pack && branch.kind != Kind::link && (branch.kind == Kind::source || branch.from == Bus::battery);
+	});
+}
+
 double LowVoltageCircuit::stepLimit() const
 {
 	if (machines.empty() && packs.empty() && windings.empty() && bulbs.empty() && drives.empty() && !pump)
@@ -298,6 +311,8 @@ bool LowVoltageCircuit::Grid::advance(double const seconds)
 	auto const count{std::ceil(seconds / limit)};
 	if (!std::isfinite(count) || count > std::numeric_limits<unsigned>::max())
 		return false;
+	if (units.size() == 1 && !units.front().batteryOn && units.front().circuit->isolatedBank())
+		return advanceInterval(seconds) && advanceInterval(0); // publish the relaxed terminal voltage
 	auto const dt{seconds / count};
 	for (unsigned i = 0; i < static_cast<unsigned>(count); ++i)
 		if (!advanceInterval(dt))
