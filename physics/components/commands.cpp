@@ -306,6 +306,9 @@ bool physics::Vehicle::RunBrakeCommand(VehicleCommand const Command, double CVal
 		brakes.distributor->SetEPS(temp1);
 		TUHEX_StageActual = static_cast<int>(CValue1);
 		TUHEX_Active = TUHEX_StageActual > 0;
+		// EP can arrive after this car has stepped its controller. Drop SL in the same frame.
+		if (ngs3we.config.enabled && TUHEX_Active && lineContactors.IsClosed())
+			updateNgs3we(0.0, true);
 		if (CValue1 < 0.001)
 			brakes.electrodynamic.emuWorking = true;
 		brakes.actualPressure = brakes.config.pressureTable[brakes.HandlePosition()];

@@ -144,6 +144,39 @@ class LineContactors
 	double lastSwitchTime{0.0};
 };
 
+// EW58 group controller. The electrical RList goes to zero as soon as SL opens.
+// The drum keeps moving independently until it reaches its first position.
+class Ngs3we
+{
+  public:
+	struct Config
+	{
+		bool enabled{false};
+	};
+	Config config;
+
+	static constexpr int lastPosition{22};
+	static constexpr double returnStep{0.18}; // s, uniform approximation of the 2 s maximum for eleven steps
+	int Position() const { return state.position; }
+	bool AtHome() const { return Position() == 1; }
+	bool TractionLocked() const { return state.tractionLocked; }
+	void UpdateInterlock(bool zero, bool brake);
+	bool Advance(int handle, int nextRelay);
+	bool Return(double dt);
+
+	struct Snapshot
+	{
+		int position{1};
+		double elapsed{0.0};
+		bool tractionLocked{false};
+	};
+	Snapshot TakeSnapshot() const { return state; }
+	void RestoreSnapshot(Snapshot const &saved) { state = saved; }
+
+  private:
+	Snapshot state;
+};
+
 // the protective relays and the pressure switch of the main circuit. the relays hold (true) while all is well and drop
 // (false) when they protect the circuit
 class ProtectionRelays

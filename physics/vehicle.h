@@ -717,6 +717,7 @@ class Vehicle
 	TrainHeating trainHeating;
 	LineBreaker lineBreaker; // the main circuit (physics/components/maincircuit.h)
 	LineContactors lineContactors;
+	Ngs3we ngs3we;
 	ProtectionRelays protection;
 	PowerConverter converter;
 	ByEnd<basic_pantograph> pantographs;
@@ -1152,7 +1153,8 @@ class Vehicle
 	// Ra: Im jest ujemny, jeśli lok jedzie w stronę sprzęgu 1
 	// a ujemne powinien być przy odwróconej polaryzacji sieci...
 	// w wielu miejscach jest używane abs(Im)
-	int const &Imin() const { return imin; }
+	int Imin() const;
+	bool HighCurrentReverser() const { return !handleSelectsCurrent && imin == IminHi; }
 	int Imax = 0; /*prad przelaczania automatycznego rozruchu, prad bezpiecznika*/
 	double EngineVoltage = 0.0; // voltage supplied to engine
 	int MainCtrlActualPos = 0; /*wskaznik RList*/
@@ -1987,7 +1989,7 @@ class Vehicle
 	bool MaxCurrentSwitch(bool State, range_t const Notify = range_t::consist); // przelacznik pradu wysokiego rozruchu
 	bool MinCurrentSwitch(bool State); // przelacznik pradu automatycznego rozruchu
 	bool AutoRelaySwitch(bool State); // przelacznik automatycznego rozruchu
-	bool AutoRelayCheck(); // symulacja automatycznego rozruchu
+	bool AutoRelayCheck(double dt = 0.0); // symulacja automatycznego rozruchu
 	// the parts of AutoRelayCheck()
 	bool AutoRelayShuntStep(bool ARFASI2);
 	bool AutoRelayMainStep(bool ARFASI);
@@ -2107,6 +2109,9 @@ class Vehicle
 	void SnapshotLoad(simulation::snapshot::record const &Entry);
 
   private:
+	bool updateNgs3we(double dt, bool contactorsOff);
+	bool ngsBrakeReady() const;
+	bool ngsUnitBrakeReady() const;
 	// the state and the definition no code outside the vehicle uses
 	// what a governor with steps of the fill goes by (DieselElectricGovernedRevolutions())
 	int dieselGovernorPosition() const;
@@ -2262,6 +2267,10 @@ class Vehicle
 	bool cabMaster = false;
 	bool pulleeMode{false};
 	int imin = 0;
+	int iminMed{0};
+	int iminMedPos{0};
+	int iminHiPos{0};
+	bool handleSelectsCurrent{false};
 	bool speedCtrlTypeTime = false;
 	bool eimCtrlEmergency = false;
 	double eimicSpeedCtrlValue = 1;

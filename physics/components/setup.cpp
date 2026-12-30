@@ -54,6 +54,12 @@ bool physics::Vehicle::CheckLocomotiveParameters(bool ReadyFlag, int /*Dir*/)
 	}
 
 	LimitControllerPositions();
+	handleSelectsCurrent = IminLo > 0 && iminMed > IminLo && IminHi > iminMed && iminMedPos > 0 && iminHiPos > iminMedPos && iminHiPos <= MainCtrlPosNo;
+	if (ngs3we.config.enabled && (!handleSelectsCurrent || trainType != train_type::emu || MainCtrlPosNo != 4 || RlistSize != Ngs3we::lastPosition))
+	{
+		WriteLog("NGS-3WE requires an EMU with MCPN=4, RList Size=22 and three valid starting current settings, using legacy camshaft");
+		ngs3we.config.enabled = false;
+	}
 
 	CompleteDieselElectricDefinition();
 	completeDieselCircuitDefinition();

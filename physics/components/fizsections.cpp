@@ -920,6 +920,7 @@ void physics::Vehicle::LoadFIZ_CntrlControllers(std::string const &line)
 
 	extract_value(CoupledCtrl, "CoupledCtrl", line, "");
 	extract_value(HasCamshaft, "Camshaft", line, "");
+	ngs3we.config.enabled = ToLower(extract_value("CamshaftType", line)) == "ngs-3we";
 	extract_value(EIMCtrlType, "EIMCtrlType", line, "");
 	EIMCtrlType = std::clamp(EIMCtrlType, 0, 3);
 	extract_value(brakes.config.independentTraxx, "LocalBrakeTraxx", line, "");
@@ -1878,6 +1879,9 @@ void physics::Vehicle::LoadFIZ_Circuit(std::string const &Input)
 
 	extract_value(CircuitRes, "CircuitRes", Input, "");
 	extract_value(IminLo, "IminLo", Input, "");
+	extract_value(iminMed, "IminMed", Input, "");
+	extract_value(iminMedPos, "IminMedPos", Input, "");
+	extract_value(iminHiPos, "IminHiPos", Input, "");
 	extract_value(IminHi, "IminHi", Input, "");
 	extract_value(imaxLo, "ImaxLo", Input, "");
 	extract_value(imaxHi, "ImaxHi", Input, "");

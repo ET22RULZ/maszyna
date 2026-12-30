@@ -313,7 +313,7 @@ void updateDirectionKey(TTrain &train)
 	}
 	else
 	{
-		train.ggDirKey.UpdateValue(static_cast<float>(double(controlled->DirActive) + double(controlled->Imin() == controlled->IminHi)), train.dsbReverserKey);
+		train.ggDirKey.UpdateValue(static_cast<float>(double(controlled->DirActive) + double(controlled->HighCurrentReverser())), train.dsbReverserKey);
 	}
 	train.ggDirKey.Update();
 }

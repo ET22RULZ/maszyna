@@ -83,7 +83,7 @@ double physics::Vehicle::Current(double n, double U)
 
 	R = RList[MainCtrlActualPos].R * Bn + CircuitRes;
 
-	if (trainType != train_type::emu || imin != IminLo || false == ScndS)
+	if (trainType != train_type::emu || Imin() != IminLo || false == ScndS)
 	{
 		// yBARC - boczniki na szeregu poprawnie
 		Mn = RList[MainCtrlActualPos].Mn; // to jest wykonywane dla EU07
@@ -127,6 +127,30 @@ double physics::Vehicle::Current(double n, double U)
 	return Im;
 }
 
+// P7 permits the change to braking only with SL open and the drum home.
+// Excitation waits for both motor cars of this permanently coupled unit.
+bool physics::Vehicle::ngsBrakeReady() const
+{
+	return !lineContactors.IsClosed() && ngs3we.AtHome() && TUHEX_Active && lowVoltage.Is110vAvailable() && brakes.electrodynamic.emuWorking;
+}
+
+bool physics::Vehicle::ngsUnitBrakeReady() const
+{
+	if (!ngsBrakeReady())
+		return false;
+	constexpr auto internal{Coupling::permanent | Coupling::control};
+	for (auto const end : VehicleEnds)
+	{
+		auto const &link{Couplers[end]};
+		if (!link.CouplingFlag.HasAll(internal))
+			continue;
+		auto const &other{link.Connected->Couplers[Opposite(link.ConnectedEnd())]};
+		if (other.CouplingFlag.HasAll(internal) && other.Connected->ngs3we.config.enabled)
+			return other.Connected->ngsBrakeReady();
+	}
+	return true;
+}
+
 // the automatic dynamic brake of the series motors (EP09, the units) on or off, and the distributor told of it
 void physics::Vehicle::UpdateSeriesMotorDynamicBrakeFlag()
 {
@@ -141,7 +165,15 @@ void physics::Vehicle::UpdateSeriesMotorDynamicBrakeFlag()
 	}
 	if (brakes.electrodynamic.type == dbrake_automatic && trainType == train_type::emu)
 	{
-		brakes.electrodynamic.on = lowVoltage.Is110vAvailable() && (TUHEX_Active || Vadd > TUHEX_MinIw) && brakes.electrodynamic.emuWorking;
+		if (ngs3we.config.enabled)
+		{
+			bool const runningDown{!TUHEX_Active && brakes.electrodynamic.on && Vadd > TUHEX_MinIw && lowVoltage.Is110vAvailable()};
+			brakes.electrodynamic.on = runningDown || ngsUnitBrakeReady();
+			if (!brakes.electrodynamic.on)
+				Vadd = 0.0;
+		}
+		else
+			brakes.electrodynamic.on = lowVoltage.Is110vAvailable() && (TUHEX_Active || Vadd > TUHEX_MinIw) && brakes.electrodynamic.emuWorking;
 	}
 
 	// wylacznik cisnieniowy yBARC - to jest chyba niepotrzebne tutaj   Q: no to usuwam...
@@ -726,7 +758,7 @@ void physics::Vehicle::SeriesMotorTractionForce(double dt)
 
 	if ((brakes.electrodynamic.type == dbrake_automatic || brakes.electrodynamic.type == dbrake_switch) && brakes.electrodynamic.on)
 		Itot = Im * 2; // 2x2 silniki w EP09
-	else if (trainType == train_type::emu && imin == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
+	else if (trainType == train_type::emu && Imin() == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
 		Itot = Im;
 	else
 		Itot = Im * RList[MainCtrlActualPos].Bn; // prad silnika * ilosc galezi
@@ -1971,6 +2003,8 @@ bool physics::Vehicle::MaxCurrentSwitch(bool State, range_t const Notify)
 // *************************************************************************************************
 bool physics::Vehicle::MinCurrentSwitch(bool State)
 {
+	if (handleSelectsCurrent)
+		return false;
 	bool MCS = false;
 	if ((EngineType == TEngineType::ElectricSeriesMotor && IminHi > IminLo) || (trainType == train_type::emu && EngineType != TEngineType::ElectricInductionMotor))
 	{

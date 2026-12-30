@@ -618,7 +618,7 @@ void TController::sync_consist_reversers() {
 
     auto const currentdirection { occupied->DirActive };
     auto const fastforward { is_emu() && occupied->EngineType != TEngineType::ElectricInductionMotor
-     && occupied->Imin() == occupied->IminHi };
+     && occupied->HighCurrentReverser() };
 
     // move reverser all way in the opposite direction...
     for( auto idx = 0; idx < 3; ++idx ) {

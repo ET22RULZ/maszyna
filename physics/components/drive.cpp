@@ -278,10 +278,10 @@ public:
 			vehicle.RaiseEventFlag();
 		}
 	}
-	bool UpdateEngine(physics::Vehicle &vehicle, double /*dt*/) const override
+	bool UpdateEngine(physics::Vehicle &vehicle, double const dt) const override
 	{
 		// automatyczny rozruch
-		return vehicle.AutoRelayCheck();
+		return vehicle.AutoRelayCheck(dt);
 	}
 	void UpdateEngineVoltage(physics::Vehicle &vehicle, double const dt) const override
 	{

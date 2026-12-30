@@ -608,7 +608,14 @@ struct physics::Vehicle::snapshot_members
 	{
 		if (V.imaxHi > V.imaxLo)
 			Entry.set("overloadrelayhigh", (V.motorOverloadRelayHighThreshold ? 1 : 0) | (V.IsMotorOverloadRelayHighThresholdOn() ? 2 : 0));
-		if (V.IminHi > V.IminLo)
+		if (V.ngs3we.config.enabled)
+		{
+			auto const drum{V.ngs3we.TakeSnapshot()};
+			Entry.set("ngsposition", drum.position);
+			Entry.set("ngselapsed", drum.elapsed);
+			Entry.set("ngslocked", drum.tractionLocked);
+		}
+		else if (!V.handleSelectsCurrent && V.IminHi > V.IminLo)
 			Entry.set("startcurrenthigh", V.imin == V.IminHi);
 	}
 	// the traction of an induction motor drive cut off over a speed, and its shunting mode: only for a vehicle which has them
@@ -633,7 +640,21 @@ struct physics::Vehicle::snapshot_members
 			V.motorOverloadRelayHighThreshold = (relay & 1) != 0;
 			V.Imax = (relay & 2) != 0 ? V.imaxHi : V.imaxLo;
 		}
-		if (bool high{false}; V.IminHi > V.IminLo && Entry.get("startcurrenthigh", high))
+		if (V.ngs3we.config.enabled)
+		{
+			// Old saves only know the electrical position. With SL closed it also locates the drum.
+			Ngs3we::Snapshot drum;
+			if (V.MainCtrlActualPos > 0)
+				drum.position = V.MainCtrlActualPos;
+			else
+			{
+				Entry.get_clamped("ngsposition", drum.position, 1, Ngs3we::lastPosition);
+				Entry.get_clamped("ngselapsed", drum.elapsed, 0.0, Ngs3we::returnStep);
+			}
+			Entry.get("ngslocked", drum.tractionLocked);
+			V.ngs3we.RestoreSnapshot(drum);
+		}
+		else if (bool high{false}; !V.handleSelectsCurrent && V.IminHi > V.IminLo && Entry.get("startcurrenthigh", high))
 			V.imin = high ? V.IminHi : V.IminLo;
 	}
 

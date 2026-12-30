@@ -561,11 +561,99 @@ bool physics::Vehicle::AutoRelaySwitch(bool State)
 // Sprawdzenie warunków pracy automatycznego rozruchu
 // *************************************************************************************************
 
-bool physics::Vehicle::AutoRelayCheck(void)
+// PAFAWAG 3WE0159-2, vol. II, pp. 121-132. With SL closed the drum can only advance.
+// PSR samples the motor current even for the first step out of M.
+int physics::Vehicle::Imin() const
+{
+	if (!handleSelectsCurrent)
+		return imin;
+	if (mainCtrlPos >= iminHiPos)
+		return IminHi;
+	return mainCtrlPos >= iminMedPos ? iminMed : IminLo;
+}
+
+void physics::Ngs3we::UpdateInterlock(bool const zero, bool const brake)
+{
+	if (zero)
+		state.tractionLocked = false;
+	else if (brake)
+		state.tractionLocked = true;
+}
+
+bool physics::Ngs3we::Advance(int const handle, int const nextRelay)
+{
+	// On M, finish a resistor run already started, up to P. Beyond P a lower
+	// request holds the drum where it is. RList gives the ends of P, BI and BII.
+	auto const limit{AtHome() ? handle : std::max(handle, 2)};
+	if (nextRelay > limit)
+		return false;
+	++state.position;
+	return true;
+}
+
+bool physics::Ngs3we::Return(double const dt)
+{
+	// 2..11 run back, 12..22 run forward through 22 -> 1 (Biuk, EW58, pp. 40-43).
+	// Keep the fraction of a step across frames and changes of the handle.
+	auto const before{Position()};
+	state.elapsed += dt;
+	while (!AtHome() && state.elapsed >= returnStep)
+	{
+		state.elapsed -= returnStep;
+		if (Position() == lastPosition)
+			state.position = 1;
+		else
+			state.position += Position() <= 11 ? -1 : 1;
+	}
+	if (AtHome())
+		state.elapsed = 0.0;
+	return Position() != before;
+}
+
+bool physics::Vehicle::updateNgs3we(double const dt, bool const contactorsOff)
+{
+	ngs3we.UpdateInterlock(IsMainCtrlNoPowerPos(), TUHEX_Active);
+	auto const cutOff{contactorsOff || IsMainCtrlNoPowerPos() || ngs3we.TractionLocked() || TUHEX_Active || brakes.electrodynamic.on};
+	if (cutOff || !lineContactors.IsClosed())
+	{
+		// SL drops before the mechanical return. A fresh request must wait for P6.
+		if (MainCtrlActualPos != 0)
+		{
+			lineContactors.Open();
+			lineContactors.RestartSwitchTimer();
+			MainCtrlActualPos = 0;
+			Im = 0;
+			Itot = 0;
+			ResistorsFlag = false;
+		}
+		if (!ngs3we.AtHome())
+			return ngs3we.Return(dt);
+		if (!AutoRelayLineContactorsStep(cutOff))
+			return false;
+	}
+	else
+	{
+		if (MainCtrlActualPos >= Ngs3we::lastPosition || lineContactors.TimeSinceSwitch() < CtrlDelay || std::abs(Im) >= Imin())
+			return false;
+		if (!ngs3we.Advance(mainCtrlPos, RList[MainCtrlActualPos + 1].Relay))
+			return false;
+		MainCtrlActualPos = ngs3we.Position();
+		if (RList[MainCtrlActualPos].ScndAct > 0)
+			SetFlag(soundFlag, sound::shuntfield);
+		else if (RList[MainCtrlActualPos].R == 0)
+			SetFlag(soundFlag, sound::parallel | sound::loud);
+	}
+	lineContactors.RestartSwitchTimer();
+	return true;
+}
+
+bool physics::Vehicle::AutoRelayCheck(double const dt)
 {
 	bool OK = false;
 
 	auto const motorconnectorsoff{false == MotorConnectorsCheck()};
+	if (ngs3we.config.enabled)
+		return updateNgs3we(dt, motorconnectorsoff);
 
 	// Ra 2014-06: dla SN61 nie działa prawidłowo
 	// yBARC - rozlaczenie stycznikow liniowych
@@ -581,9 +669,9 @@ bool physics::Vehicle::AutoRelayCheck(void)
 	}
 
 	// sprawdzenie wszystkich warunkow (AutoRelayFlag, AutoSwitch, Im<Imin)
-	auto const ARFASI2{(false == autoRelayFlag || (motor_param(ScndCtrlActualPos).AutoSwitch && abs(Im) < imin))};
+	auto const ARFASI2{(false == autoRelayFlag || (motor_param(ScndCtrlActualPos).AutoSwitch && abs(Im) < Imin()))};
 	auto const ARFASI{
-	    (false == autoRelayFlag || (RList[MainCtrlActualPos].AutoSwitch && abs(Im) < imin) || (!RList[MainCtrlActualPos].AutoSwitch && RList[MainCtrlActualPos].Relay < mainCtrlPos))};
+	    (false == autoRelayFlag || (RList[MainCtrlActualPos].AutoSwitch && abs(Im) < Imin()) || (!RList[MainCtrlActualPos].AutoSwitch && RList[MainCtrlActualPos].Relay < mainCtrlPos))};
 	// brak PSR                   na tej pozycji działa PSR i prąd poniżej progu
 	// na tej pozycji nie działa PSR i pozycja walu ponizej
 	//                         chodzi w tym wszystkim o to, żeby można było zatrzymać rozruch na

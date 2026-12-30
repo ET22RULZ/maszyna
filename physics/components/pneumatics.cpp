@@ -1000,6 +1000,9 @@ void physics::Vehicle::UpdateEPBrake()
 	brakes.distributor->SetEPS(temp1);
 	TUHEX_StageActual = static_cast<int>(EpForce);
 	TUHEX_Active = TUHEX_StageActual > 0;
+	// EP can arrive after this car has stepped its controller. Drop SL in the same frame.
+	if (ngs3we.config.enabled && TUHEX_Active && lineContactors.IsClosed())
+		updateNgs3we(0.0, true);
 	// Ra 2014-11: na tym się wysypuje, ale nie wiem, w jakich warunkach
 	SendCtrlToNext(VehicleCommand::brake, EpForce, CabActive);
 }
