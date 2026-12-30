@@ -565,6 +565,15 @@ bool physics::Vehicle::AutoRelaySwitch(bool State)
 // PSR samples the motor current even for the first step out of M.
 int physics::Vehicle::Imin() const
 {
+	auto const nominal{nominalStartingCurrent()};
+	if (loadWeigher.config.psrReduction == 0.0)
+		return nominal;
+	return static_cast<int>(std::lround(loadWeigher.AdjustedCurrent(nominal, loadWeigher.config.psrReduction, loadAmount, maxLoad)));
+}
+
+// The selected setting also identifies the series connection, independently of the load.
+int physics::Vehicle::nominalStartingCurrent() const
+{
 	if (!handleSelectsCurrent)
 		return imin;
 	if (mainCtrlPos >= iminHiPos)

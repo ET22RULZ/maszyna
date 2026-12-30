@@ -17,6 +17,9 @@ http://mozilla.org/MPL/2.0/.
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include <string>
 
 #include "physics/vehicletypes.h"
@@ -142,6 +145,40 @@ class LineContactors
 	bool closed{false};
 	bool forcedOpen{false};
 	double lastSwitchTime{0.0};
+};
+
+// EW58 (3WE0159-2, vol. II, p. 81). One held reading per motor car. The two
+// reductions are fractions of the nominal currents to take off when empty.
+class LoadWeigher
+{
+  public:
+	struct Config
+	{
+		double psrReduction{0.0};
+		double tuhexReduction{0.0};
+	};
+	Config config;
+
+	bool Enabled() const { return config.psrReduction > 0.0 || config.tuhexReduction > 0.0; }
+	static double Fraction(double amount, double capacity) { return capacity > 0.0 ? std::clamp(amount / capacity, 0.0, 1.0) : 1.0; }
+
+	// The initial passengers may already be on board with the doors shut, even on a moving start.
+	void Update(double amount, double capacity, bool weighing)
+	{
+		if (weighing || !held)
+			held = Fraction(amount, capacity);
+	}
+	double Reading(double amount, double capacity) const { return held ? *held : Fraction(amount, capacity); }
+	void Restore(double fraction) { held = fraction; }
+	double AdjustedCurrent(double nominal, double reduction, double amount, double capacity) const
+	{
+		if (reduction == 0.0)
+			return nominal;
+		return nominal * std::lerp(1.0 - reduction, 1.0, Reading(amount, capacity));
+	}
+
+  private:
+	std::optional<double> held;
 };
 
 // EW58 group controller. The electrical RList goes to zero as soon as SL opens.

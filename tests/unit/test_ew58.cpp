@@ -310,3 +310,152 @@ TEST_CASE("PSR: the handle can select the three currents independently of the dr
 	car.SetMainCtrlPos(1);
 	CHECK(car.Imin() == 225);
 }
+
+namespace {
+
+test::definition weighedMotor(std::string_view const name = "ew58-sa") {
+	return motor(name).set("Circuit", "PSRLoadReduction", 0.18).set("Circuit", "TUHEXLoadReduction", 0.25);
+}
+
+void checkTuhex(physics::Vehicle &car, int const stage, double const expected) {
+	car.TUHEX_StageActual = stage;
+	for (int step = 0; step < 3; ++step) {
+		car.SeriesMotorDynamicBrake(0.01);
+		CHECK(car.TuhexCurrentTarget() == doctest::Approx(expected));
+	}
+}
+
+} // namespace
+
+TEST_CASE("EW58: each PSR and TUHEX stage uses the same local weighing, once per target") {
+	for (auto const &[passengers, low, medium, high, factor] : {std::tuple{0.f, 185, 295, 373, 0.75}, {110.f, 205, 328, 414, 0.875},
+	                                                           {220.f, 225, 360, 455, 1.0}, {250.f, 225, 360, 455, 1.0}}) {
+		CAPTURE(passengers);
+		test::vehicle unit{weighedMotor(), 30.0};
+		auto &car{unit.physics()};
+		car.SetLoadAmount(passengers);
+		car.update_doors(0.01);
+		car.SetMainCtrlPos(2);
+		CHECK(car.Imin() == low);
+		car.SetMainCtrlPos(3);
+		CHECK(car.Imin() == medium);
+		car.SetMainCtrlPos(4);
+		CHECK(car.Imin() == high);
+		checkTuhex(car, 1, 365.0 * factor);
+		checkTuhex(car, 2, 500.0 * factor);
+		checkTuhex(car, 3, 610.0 * factor);
+		checkTuhex(car, 0, 0.0);
+	}
+}
+
+TEST_CASE("EW58: only an open door at rest renews the weighing, which survives a save") {
+	test::vehicle unit{weighedMotor()};
+	auto &car{unit.physics()};
+	car.update_doors(0.01);
+	car.LoadStep(110.f);
+	car.update_doors(0.01);
+	CHECK(car.Imin() == 185);
+	auto &left{car.Doors.instances[VehicleSide::left]};
+	left.position = car.Doors.range;
+	car.SetSpeedForTest(10.0);
+	car.update_doors(0.01);
+	REQUIRE(left.is_open);
+	CHECK(car.Imin() == 185);
+	car.SetSpeedForTest(0.0);
+	car.update_doors(0.01);
+	CHECK(car.Imin() == 205);
+	left.position = 0.f;
+	car.LoadStep(110.f);
+	car.update_doors(0.01);
+	CHECK(car.Imin() == 205);
+	simulation::snapshot::record saved{"vehicle", car.Name};
+	simulation::snapshot::capture_mover(saved, car);
+	test::vehicle restored{weighedMotor()};
+	simulation::snapshot::apply_mover(restored.physics(), saved);
+	restored->update_doors(0.01);
+	CHECK(restored->Imin() == 205);
+	checkTuhex(restored.physics(), 2, 437.5);
+	restored->Doors.instances[VehicleSide::right].position = restored->Doors.range;
+	restored->update_doors(0.01);
+	CHECK(restored->Imin() == 225);
+	checkTuhex(restored.physics(), 2, 500.0);
+}
+
+TEST_CASE("EW58: independent motor car loads determine which drum can advance at the same current") {
+	test::vehicle front{weighedMotor()};
+	test::vehicle rear{weighedMotor("ew58-sb")};
+	rear->SetLoadAmount(rear->MaxLoad());
+	for (auto *car : {&front.physics(), &rear.physics()}) {
+		car->update_doors(0.01);
+		start(*car);
+		car->Im = 373.0;
+		tick(*car);
+	}
+	CHECK(front->MainCtrlActualPos == 1);
+	CHECK(rear->MainCtrlActualPos == 2);
+	front->Im = 372.0;
+	tick(front.physics());
+	CHECK(front->MainCtrlActualPos == 2);
+	checkTuhex(front.physics(), 3, 457.5);
+	checkTuhex(rear.physics(), 3, 610.0);
+}
+
+TEST_CASE("EW58: missing or invalid reductions leave the corresponding setting unchanged") {
+	for (auto const &data : {motor(), weighedMotor().set("Load", "MaxLoad", 0),
+	                         weighedMotor().set("Circuit", "PSRLoadReduction", 1).set("Circuit", "TUHEXLoadReduction", -0.1)}) {
+		test::vehicle unit{data};
+		CHECK(unit->Imin() == 225);
+		checkTuhex(unit.physics(), 2, 500.0);
+	}
+	test::vehicle psrOnly{weighedMotor().remove("Circuit", "TUHEXLoadReduction")};
+	CHECK(psrOnly->Imin() == 185);
+	checkTuhex(psrOnly.physics(), 2, 500.0);
+	test::vehicle brakeOnly{weighedMotor().remove("Circuit", "PSRLoadReduction")};
+	CHECK(brakeOnly->Imin() == 225);
+	checkTuhex(brakeOnly.physics(), 2, 375.0);
+}
+
+TEST_CASE("EW58: a mixed load changes the two field currents under the same EP command") {
+	test::consist train;
+	train.add(weighedMotor(), 1, test::consist::full_coupling, 90.0);
+	train.add(test::definition::fiz("ew58_v1/ew58-d"), 0, test::consist::full_coupling, 90.0);
+	train.add(weighedMotor("ew58-sb"), 0, test::consist::full_coupling, 90.0);
+	auto &front{train[0].physics()};
+	auto &rear{train[2].physics()};
+	auto const emptyMass{rear.TotalMass()};
+	// The test runner has no scenery weights table. Use the DTR passenger mass
+	// instead of the default tonne per piece when computing both car masses.
+	auto const added{simulation::Weights.try_emplace("passengers", 70.f).second};
+	auto const middleLoaded{train[1]->AssignLoad("passengers", 110.f)};
+	auto const rearLoaded{rear.AssignLoad("passengers", 220.f)};
+	if (added)
+		simulation::Weights.erase("passengers");
+	REQUIRE(middleLoaded);
+	REQUIRE(rearLoaded);
+	REQUIRE(rear.TotalMass() - emptyMass == doctest::Approx(15400.0));
+	REQUIRE(test::start_up(test::driving(train), wired));
+	test::release_brakes(front);
+	test::drive(test::driving(train), wired, 20.0);
+	front.BrakeLevelSet(3);
+	train.run(4.0, wired);
+	REQUIRE(front.brakes.electrodynamic.on);
+	REQUIRE(rear.brakes.electrodynamic.on);
+	CHECK(front.TuhexCurrentTarget() == 375.0);
+	CHECK(rear.TuhexCurrentTarget() == 500.0);
+	CHECK(front.Vadd < rear.Vadd);
+	CHECK(front.Im < 0.0);
+	CHECK(rear.Im < front.Im);
+}
+
+TEST_CASE("EW58: an old save without a weighing starts from the restored load") {
+	test::vehicle old{motor()};
+	old->SetLoadAmount(110.f);
+	simulation::snapshot::record saved{"vehicle", old->Name};
+	simulation::snapshot::capture_mover(saved, old.physics());
+	REQUIRE_FALSE(saved.has("weighedload"));
+	test::vehicle restored{weighedMotor()};
+	restored->update_doors(0.01);
+	simulation::snapshot::apply_mover(restored.physics(), saved);
+	CHECK(restored->Imin() == 205);
+	checkTuhex(restored.physics(), 2, 437.5);
+}

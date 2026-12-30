@@ -1880,6 +1880,8 @@ void physics::Vehicle::LoadFIZ_Circuit(std::string const &Input)
 	extract_value(CircuitRes, "CircuitRes", Input, "");
 	extract_value(IminLo, "IminLo", Input, "");
 	extract_value(iminMed, "IminMed", Input, "");
+	fiz::ReadShare(loadWeigher.config.psrReduction, "PSRLoadReduction", Input, true);
+	fiz::ReadShare(loadWeigher.config.tuhexReduction, "TUHEXLoadReduction", Input, true);
 	extract_value(iminMedPos, "IminMedPos", Input, "");
 	extract_value(iminHiPos, "IminHiPos", Input, "");
 	extract_value(IminHi, "IminHi", Input, "");

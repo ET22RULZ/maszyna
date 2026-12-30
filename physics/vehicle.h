@@ -1154,6 +1154,7 @@ class Vehicle
 	// a ujemne powinien być przy odwróconej polaryzacji sieci...
 	// w wielu miejscach jest używane abs(Im)
 	int Imin() const;
+	double TuhexCurrentTarget() const; // sum of armature and field currents [A]
 	bool HighCurrentReverser() const { return !handleSelectsCurrent && imin == IminHi; }
 	int Imax = 0; /*prad przelaczania automatycznego rozruchu, prad bezpiecznika*/
 	double EngineVoltage = 0.0; // voltage supplied to engine
@@ -2109,6 +2110,8 @@ class Vehicle
 	void SnapshotLoad(simulation::snapshot::record const &Entry);
 
   private:
+	LoadWeigher loadWeigher;
+	int nominalStartingCurrent() const;
 	bool updateNgs3we(double dt, bool contactorsOff);
 	bool ngsBrakeReady() const;
 	bool ngsUnitBrakeReady() const;

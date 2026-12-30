@@ -439,6 +439,11 @@ void physics::Vehicle::update_doors(double const Deltatime)
 	inputs.multipleUnit = is_multiple_unit();
 	inputs.exchangingLoad = (loadStatus & (2 | 1)) != 0;
 	Doors.Update(inputs, Deltatime);
+	if (loadWeigher.Enabled())
+	{
+		auto const open{Doors.instances[VehicleSide::left].is_open || Doors.instances[VehicleSide::right].is_open};
+		loadWeigher.Update(loadAmount, maxLoad, Vel < 0.1 && open);
+	}
 }
 
 // whether the doors have the voltage they work on

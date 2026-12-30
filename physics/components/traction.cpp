@@ -83,7 +83,7 @@ double physics::Vehicle::Current(double n, double U)
 
 	R = RList[MainCtrlActualPos].R * Bn + CircuitRes;
 
-	if (trainType != train_type::emu || Imin() != IminLo || false == ScndS)
+	if (trainType != train_type::emu || nominalStartingCurrent() != IminLo || false == ScndS)
 	{
 		// yBARC - boczniki na szeregu poprawnie
 		Mn = RList[MainCtrlActualPos].Mn; // to jest wykonywane dla EU07
@@ -758,13 +758,18 @@ void physics::Vehicle::SeriesMotorTractionForce(double dt)
 
 	if ((brakes.electrodynamic.type == dbrake_automatic || brakes.electrodynamic.type == dbrake_switch) && brakes.electrodynamic.on)
 		Itot = Im * 2; // 2x2 silniki w EP09
-	else if (trainType == train_type::emu && Imin() == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
+	else if (trainType == train_type::emu && nominalStartingCurrent() == IminLo && ScndS) // yBARC - boczniki na szeregu poprawnie
 		Itot = Im;
 	else
 		Itot = Im * RList[MainCtrlActualPos].Bn; // prad silnika * ilosc galezi
 	Mw = motorMoment * Transmision.Ratio * Transmision.Efficiency;
 	Fw = Mw * 2.0 / wheelDiameter;
 	ft = Fw * nPoweredAxles; // sila trakcyjna
+}
+
+double physics::Vehicle::TuhexCurrentTarget() const
+{
+	return loadWeigher.AdjustedCurrent(TUHEX_Sum, loadWeigher.config.tuhexReduction, loadAmount, maxLoad);
 }
 
 // the automatic dynamic brake of the series motors: the excitation current, by the stages of the ep brake (TUHEX)
@@ -800,7 +805,8 @@ void physics::Vehicle::SeriesMotorDynamicBrake(double dt)
 			break;
 		}
 	}
-	if (Vadd + abs(Im) > TUHEX_Sum + TUHEX_Diff || brakes.distributor->GetEDBCP() < 0.25 || TUHEX_ResChange || (TUHEX_StageActual == 0 && TUHEX_Stages > 0))
+	auto const target{TuhexCurrentTarget()};
+	if (Vadd + abs(Im) > target + TUHEX_Diff || brakes.distributor->GetEDBCP() < 0.25 || TUHEX_ResChange || (TUHEX_StageActual == 0 && TUHEX_Stages > 0))
 	{
 		Vadd -= 500.0 * dt;
 		if (Vadd < TUHEX_MinIw)
@@ -809,7 +815,7 @@ void physics::Vehicle::SeriesMotorDynamicBrake(double dt)
 			brakes.electrodynamic.on = false;
 		}
 	}
-	else if (brakes.electrodynamic.on && Vadd + abs(Im) < TUHEX_Sum - TUHEX_Diff)
+	else if (brakes.electrodynamic.on && Vadd + abs(Im) < target - TUHEX_Diff)
 	{
 		Vadd += 70.0 * dt;
 		Vadd = std::min(std::max(Vadd, TUHEX_MinIw), TUHEX_MaxIw);

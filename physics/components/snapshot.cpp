@@ -1528,6 +1528,8 @@ void physics::Vehicle::SnapshotSave(simulation::snapshot::record &Entry) const
 	auto const parts{members::take(*this)};
 	auto const save{[&Entry](std::string_view const Key, auto const &Value) { Entry.set(Key, Value); }};
 	Entry.set("load", loadAmount);
+	if (loadWeigher.Enabled())
+		Entry.set("weighedload", loadWeigher.Reading(loadAmount, maxLoad));
 	Entry.set("loadtype", LoadType.name);
 	members::motion(*this, parts, save);
 	// a vehicle derailed the legacy way is held by a friction made larger than any force (applyDerailedFriction()): kept as the largest
@@ -1561,6 +1563,12 @@ void physics::Vehicle::SnapshotLoad(simulation::snapshot::record const &Entry)
 {
 	using members = snapshot_members;
 	members::apply_load(*this, Entry);
+	if (loadWeigher.Enabled())
+	{
+		auto fraction{LoadWeigher::Fraction(loadAmount, maxLoad)};
+		Entry.get_clamped("weighedload", fraction, 0.0, 1.0);
+		loadWeigher.Restore(fraction);
+	}
 	// the parts as they are; what the entry has goes over it, and they get it back before the brake, which reads the pipes
 	auto parts{members::take(*this)};
 	auto const load{[this, &Entry](std::string_view const Key, auto &Value) { members::load_value(*this, Entry, Key, Value); }};
