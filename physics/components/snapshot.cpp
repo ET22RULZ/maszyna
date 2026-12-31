@@ -720,6 +720,14 @@ struct physics::Vehicle::snapshot_members
 		{
 			auto const slips{V.wheelsetAdhesion.SlipVelocities()};
 			Entry.set_numbers("wheelsetslip", slips);
+			if (V.elupp.Enabled())
+			{
+				auto const &relay{V.elupp.TakeSnapshot()};
+				Entry.set_numbers("eluppspeeds", relay.speeds);
+				Entry.set_numbers("elupptimers", relay.elapsed);
+				Entry.set("eluppsampled", relay.sampled);
+				Entry.set("eluppminimum", relay.minimumCurrent);
+			}
 		}
 		if (V.dieselMainCircuit && V.dieselMainCircuit->IsDefined())
 		{
@@ -839,6 +847,20 @@ struct physics::Vehicle::snapshot_members
 		if (auto const values{Entry.numbers("wheelsetslip")}; false == values.empty() && V.wheelsetAdhesion.config.enabled)
 		{
 			V.wheelsetAdhesion.RestoreSlips(values);
+		}
+		if (V.elupp.Enabled())
+		{
+			Elupp::Snapshot relay;
+			auto const speeds{Entry.numbers("eluppspeeds")};
+			auto const times{Entry.numbers("elupptimers")};
+			if (speeds.size() == relay.speeds.size() && times.size() == relay.elapsed.size())
+			{
+				std::ranges::copy(speeds, relay.speeds.begin());
+				std::ranges::transform(times, relay.elapsed.begin(), [](double t) { return std::clamp(t, 0.0, Elupp::responseTime); });
+				Entry.get("eluppsampled", relay.sampled);
+				Entry.get("eluppminimum", relay.minimumCurrent);
+			}
+			V.elupp.RestoreSnapshot(relay);
 		}
 		if (V.dieselMainCircuit && V.dieselMainCircuit->IsDefined())
 		{

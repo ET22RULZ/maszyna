@@ -1135,6 +1135,33 @@ The meanings in these tables complete the name of the key: `SeparateRes`, "of th
 | `TUHEX_Diff` | 10 | Its hysteresis |
 | `TUHEX_MinIw`, `TUHEX_MaxIw` | 60, 400 | Range of the excitation [A] |
 | `TUHEX_Stages` | 0 | Number of stages |
+| `ELUPPResistance` | 0 (off) | Part of R1 switched into the traction circuit by SPR [ohm] |
+
+### EW58 wheel slip protection
+
+Set `ELUPPResistance` to a positive value on Sa and Sb with `CamshaftType=NGS-3WE` and
+`AdhesionModel=Polach` in `Wheels:`. The car must have four powered axles and series motors.
+Use the normal resistances with SPR closed in `RList:`, including the first position.
+The trial value of 1 ohm is an estimate. Leave the trailer D unchanged.
+
+The four CUP sensors compare rim speeds on the same car. A spread of 4 km/h or a change in rim
+speed of 2 m/s² in either direction must persist for 125 ms (midpoint of the specified range).
+The relay uses the 82–121 V supply range. It adds no electrical load.
+
+* On the slipping motor car the normally closed contacts open the circuit of SPR (165).
+  The drum cannot advance and the PSR uses the load-adjusted low threshold. After SPR closes,
+  the first PSR operation releases the low setting, even if the drum has reached a handle stop.
+* The normally open contacts supply wire 124 in parallel. It runs in both directions through
+  `ControlType=ew58` control couplings, including the jumpers between units. D passes the wire.
+  LPP stays on until every source on the connected section clears. There is no source address.
+* In electric braking the model applies the 140 A excitation limit to every active TUHEX on
+  that section. The through connection of the regulator inputs is inferred from the common
+  wire number. The manual explicitly confirms multiple-unit indication. An isolated regulator
+  input at an inter-unit jumper would change the scope of the limit. The signal leaves the
+  selected stage and load correction intact and requests no pneumatic brake application.
+
+See PAFAWAG 3WE0159-2, vol. II, pp. 47, 115, 118, 120, 123, 129–130, 135 and 149.
+
 
 ## Tables
 

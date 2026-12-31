@@ -565,7 +565,7 @@ bool physics::Vehicle::AutoRelaySwitch(bool State)
 // PSR samples the motor current even for the first step out of M.
 int physics::Vehicle::Imin() const
 {
-	auto const nominal{nominalStartingCurrent()};
+	auto const nominal{elupp.MinimumCurrent() ? IminLo : nominalStartingCurrent()};
 	if (loadWeigher.config.psrReduction == 0.0)
 		return nominal;
 	return static_cast<int>(std::lround(loadWeigher.AdjustedCurrent(nominal, loadWeigher.config.psrReduction, loadAmount, maxLoad)));
@@ -625,6 +625,7 @@ bool physics::Vehicle::updateNgs3we(double const dt, bool const contactorsOff)
 	auto const cutOff{contactorsOff || IsMainCtrlNoPowerPos() || ngs3we.TractionLocked() || TUHEX_Active || brakes.electrodynamic.on};
 	if (cutOff || !lineContactors.IsClosed())
 	{
+		elupp.ReleaseMinimum();
 		// SL drops before the mechanical return. A fresh request must wait for P6.
 		if (MainCtrlActualPos != 0)
 		{
@@ -642,9 +643,12 @@ bool physics::Vehicle::updateNgs3we(double const dt, bool const contactorsOff)
 	}
 	else
 	{
-		if (MainCtrlActualPos >= Ngs3we::lastPosition || lineContactors.TimeSinceSwitch() < CtrlDelay || std::abs(Im) >= Imin())
+		// Local NC chain (165). PPP holds the low setting until the first
+		// PSR operation with SPR closed, even at a handle stop (p. 123).
+		if (elupp.ContactClosed() || lineContactors.TimeSinceSwitch() < CtrlDelay || std::abs(Im) >= Imin())
 			return false;
-		if (!ngs3we.Advance(mainCtrlPos, RList[MainCtrlActualPos + 1].Relay))
+		elupp.ReleaseMinimum();
+		if (MainCtrlActualPos >= Ngs3we::lastPosition || !ngs3we.Advance(mainCtrlPos, RList[MainCtrlActualPos + 1].Relay))
 			return false;
 		MainCtrlActualPos = ngs3we.Position();
 		if (RList[MainCtrlActualPos].ScndAct > 0)

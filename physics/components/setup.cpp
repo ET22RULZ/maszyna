@@ -61,6 +61,10 @@ bool physics::Vehicle::CheckLocomotiveParameters(bool ReadyFlag, int /*Dir*/)
 		ngs3we.config.enabled = false;
 	}
 
+	if (!ngs3we.config.enabled || !wheelsetAdhesion.config.enabled || nAxles != 4 || nPoweredAxles != 4 ||
+	    EngineType != TEngineType::ElectricSeriesMotor || !std::isfinite(elupp.config.resistance))
+		elupp.config.resistance = 0.0;
+
 	CompleteDieselElectricDefinition();
 	completeDieselCircuitDefinition();
 

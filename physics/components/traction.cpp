@@ -99,6 +99,8 @@ double physics::Vehicle::Current(double n, double U)
 
 	if (brakes.electrodynamic.on && !FuseFlag && brakes.electrodynamic.type == dbrake_automatic && lowVoltage.Is110vAvailable() && lineBreaker.IsClosed()) // hamowanie EP09   //TUHEX
 	{
+		if (elupp.Enabled() && Wire124())
+			Vadd = std::min(Vadd, Elupp::fieldLimit);
 		// two motors excited apart, in series on the resistor: of MotorParamTable, DynBrakeRes and the TUHEX_ keys of the vehicle
 		MotorCurrent = -std::max(motor_param(0).fi * (Vadd / (Vadd + motor_param(0).Isat) - motor_param(0).fi0), 0.) * n * 2.0 / brakes.electrodynamic.resistance;
 	}
@@ -109,6 +111,11 @@ double physics::Vehicle::Current(double n, double U)
 	}
 	else
 	{ // wlaczone...
+		if (elupp.ContactClosed())
+		{
+			R += elupp.config.resistance;
+			ResistorsFlag = true;
+		}
 		MotorCurrent = SeriesMotorCurrent(n, U, R, Mn);
 	}
 
@@ -775,6 +782,9 @@ double physics::Vehicle::TuhexCurrentTarget() const
 // the automatic dynamic brake of the series motors: the excitation current, by the stages of the ep brake (TUHEX)
 void physics::Vehicle::SeriesMotorDynamicBrake(double dt)
 {
+	bool const slipping{elupp.Enabled() && Wire124()};
+	if (slipping)
+		Vadd = std::min(Vadd, Elupp::fieldLimit);
 	if (TUHEX_Stages > 0) // hamowanie wielostopniowe, nadpisuje wartości domyślne
 	{
 		if (Vel > 100)
@@ -791,9 +801,9 @@ void physics::Vehicle::SeriesMotorDynamicBrake(double dt)
 			break;
 		case 3:
 			TUHEX_Sum = TUHEX_Sum3;
-			if (Vadd > 0.99 * TUHEX_MaxIw && brakes.electrodynamic.resistance == brakes.electrodynamic.resistance1)
+			if (!slipping && Vadd > 0.99 * TUHEX_MaxIw && brakes.electrodynamic.resistance == brakes.electrodynamic.resistance1)
 				TUHEX_ResChange = true;
-			if (TUHEX_ResChange && Vadd < 0.5 * TUHEX_MaxIw)
+			if (!slipping && TUHEX_ResChange && Vadd < 0.5 * TUHEX_MaxIw)
 			{
 				TUHEX_ResChange = false;
 				brakes.electrodynamic.resistance = brakes.electrodynamic.resistance2;
@@ -806,7 +816,7 @@ void physics::Vehicle::SeriesMotorDynamicBrake(double dt)
 		}
 	}
 	auto const target{TuhexCurrentTarget()};
-	if (Vadd + abs(Im) > target + TUHEX_Diff || brakes.distributor->GetEDBCP() < 0.25 || TUHEX_ResChange || (TUHEX_StageActual == 0 && TUHEX_Stages > 0))
+	if (Vadd + abs(Im) > target + TUHEX_Diff || brakes.distributor->GetEDBCP() < 0.25 || (TUHEX_ResChange && !slipping) || (TUHEX_StageActual == 0 && TUHEX_Stages > 0))
 	{
 		Vadd -= 500.0 * dt;
 		if (Vadd < TUHEX_MinIw)
@@ -818,7 +828,8 @@ void physics::Vehicle::SeriesMotorDynamicBrake(double dt)
 	else if (brakes.electrodynamic.on && Vadd + abs(Im) < target - TUHEX_Diff)
 	{
 		Vadd += 70.0 * dt;
-		Vadd = std::min(std::max(Vadd, TUHEX_MinIw), TUHEX_MaxIw);
+		auto const limit{slipping ? std::min(TUHEX_MaxIw, Elupp::fieldLimit) : TUHEX_MaxIw};
+		Vadd = std::min(std::max(Vadd, TUHEX_MinIw), limit);
 	}
 	if (Vadd > 0)
 		motorMoment = MomentumF(Im, Vadd, 0);

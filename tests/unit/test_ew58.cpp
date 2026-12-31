@@ -6,6 +6,7 @@
 #include "simulation/simulationsnapshotmover.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <string_view>
 #include <tuple>
@@ -458,4 +459,237 @@ TEST_CASE("EW58: an old save without a weighing starts from the restored load") 
 	simulation::snapshot::apply_mover(restored.physics(), saved);
 	CHECK(restored->Imin() == 205);
 	checkTuhex(restored.physics(), 2, 437.5);
+}
+
+namespace {
+
+test::definition protectedMotor(std::string_view const name = "ew58-sa") {
+	// The old Sb fixture spells the front interface CControlType. Use the actual EW58 jumper.
+	return weighedMotor(name).set("BuffCoupl1", "ControlType", "ew58").set("Wheels", "AdhesionModel", "Polach").set("Circuit", "ELUPPResistance", 1.0);
+}
+
+constexpr std::array rolling{0., 0., 0., 0.};
+constexpr std::array spinning{0., 0., 1.2, 0.};
+
+void addUnit(test::consist &train, CouplingSet const link, double const speed = 0.0) {
+	train.add(protectedMotor(), train.size() == 0 ? 1 : 0, link, speed);
+	train.add(test::definition::fiz("ew58_v1/ew58-d"), 0, test::consist::full_coupling, speed);
+	train.add(protectedMotor("ew58-sb"), 0, test::consist::full_coupling, speed);
+}
+
+constexpr auto jumper{Coupling::control | Coupling::coupler | Coupling::brakeHose | Coupling::mainHose};
+
+} // namespace
+
+TEST_CASE("ELUPP: only a protected four-axle NGS motor car compares the pickups") {
+	for (auto const &data : {weighedMotor(), protectedMotor().remove("Wheels", "AdhesionModel"),
+	                         protectedMotor().remove("Cntrl", "CamshaftType"), protectedMotor().set("Circuit", "ELUPPResistance", -1.0),
+	                         protectedMotor().set("Circuit", "ELUPPResistance", 0.0)}) {
+		test::vehicle unit{data};
+		CHECK_FALSE(unit->elupp.Enabled());
+		unit->elupp.Update(0.2, 110., 20., spinning, true);
+		CHECK_FALSE(unit->Wire124());
+	}
+}
+
+TEST_CASE("ELUPP: four CUP pickups in either direction, time to respond and supply limits") {
+	for (double const direction : {-1., 1.}) {
+		for (std::size_t axle = 0; axle < rolling.size(); ++axle) {
+			physics::Elupp relay;
+			relay.config.resistance = 1.;
+			auto slips{rolling};
+			slips[axle] = -1.1 * direction;
+			relay.Update(0.2, 110., 10. * direction, slips, false);
+			CHECK_FALSE(relay.ContactClosed());
+			slips[axle] = -(4. / 3.6) * direction;
+			relay.Update(0.12, 82., 10. * direction, slips, false);
+			CHECK_FALSE(relay.ContactClosed());
+			relay.Update(0.005, 121., 10. * direction, slips, false);
+			CHECK(relay.ContactClosed());
+			CHECK_FALSE(relay.MinimumCurrent());
+			relay.Update(0.2, 81., 10. * direction, slips, false);
+			CHECK_FALSE(relay.ContactClosed());
+			relay.Update(0.2, 122., 10. * direction, slips, false);
+			CHECK_FALSE(relay.ContactClosed());
+		}
+	}
+}
+
+TEST_CASE("ELUPP: common acceleration or deceleration trips even at equal wheel speeds") {
+	for (double const acceleration : {-2., 2.}) {
+		physics::Elupp relay;
+		relay.config.resistance = 1.;
+		relay.Update(0.25, 110., 20., rolling, true);
+		CHECK_FALSE(relay.ContactClosed());
+		relay.Update(0.125, 110., 20. + acceleration * 0.125, rolling, true);
+		CHECK(relay.ContactClosed());
+		relay.Update(0.01, 110., 20. + acceleration * 0.125, rolling, true);
+		CHECK_FALSE(relay.ContactClosed());
+		CHECK(relay.MinimumCurrent());
+	}
+}
+
+TEST_CASE("ELUPP: 165 inserts R1 locally and PPP releases only after a low-current PSR operation") {
+	test::consist train;
+	addUnit(train, jumper);
+	addUnit(train, jumper);
+	auto &source{train[5].physics()};
+	start(source);
+	advance(source, 13);
+	auto const before{source.Current(10., 3000.)};
+	REQUIRE(before > 0.);
+	REQUIRE_FALSE(source.ResistorsFlag);
+	source.elupp.Update(0.13, 110., 20., spinning, true);
+	CHECK(source.Current(10., 3000.) < before);
+	CHECK(source.ResistorsFlag);
+	CHECK(source.Imin() == 185);
+	source.Im = 0.;
+	tick(source);
+	CHECK(source.MainCtrlActualPos == 13);
+	CHECK(source.lineContactors.IsClosed());
+	for (int const index : {0, 2, 3}) {
+		auto &other{train[index].physics()};
+		REQUIRE(other.Wire124());
+		CHECK_FALSE(other.SlippingWheels());
+		start(other);
+		CHECK(other.Imin() == 373);
+		other.Im = 300.;
+		tick(other);
+		CHECK(other.MainCtrlActualPos == 2);
+	}
+	source.elupp.Update(0.01, 110., 20., rolling, true);
+	source.elupp.Update(0.01, 110., 20., rolling, true);
+	CHECK_FALSE(source.Wire124());
+	CHECK_FALSE(train[0]->Wire124());
+	CHECK(source.Current(10., 3000.) == doctest::Approx(before));
+	CHECK_FALSE(source.ResistorsFlag);
+	source.Im = 185.;
+	tick(source);
+	CHECK(source.MainCtrlActualPos == 13);
+	CHECK(source.Imin() == 185);
+	source.Im = 184.;
+	tick(source);
+	CHECK(source.MainCtrlActualPos == 14);
+	CHECK(source.Imin() == 373);
+}
+
+TEST_CASE("ELUPP: wire 124 is a live OR through D and control jumpers with no feedback") {
+	test::consist train;
+	addUnit(train, jumper);
+	addUnit(train, jumper);
+	addUnit(train, jumper);
+	auto &first{train[0]->elupp};
+	auto &last{train[8]->elupp};
+	last.Update(0.13, 110., 10., spinning, false);
+	for (std::size_t i = 0; i < train.size(); ++i)
+		CHECK(train[i]->Wire124());
+	first.Update(0.13, 110., 10., spinning, true);
+	last.Update(0.01, 0., 10., rolling, false);
+	CHECK(train[8]->Wire124());
+	first.Update(0.01, 0., 10., rolling, true);
+	CHECK_FALSE(train[8]->Wire124());
+	CHECK_FALSE(train[0]->Wire124());
+	last.Update(0.13, 110., 10., spinning, false);
+	train[5]->Couplers[VehicleEnd::rear].CouplingFlag = Coupling::coupler;
+	CHECK_FALSE(train[0]->Wire124());
+	CHECK(train[6]->Wire124());
+	train[5]->Couplers[VehicleEnd::rear].CouplingFlag = jumper;
+	CHECK(train[0]->Wire124());
+	train[6]->Couplers[VehicleEnd::front].control_type = "en57";
+	CHECK_FALSE(train[0]->Wire124());
+	CHECK_FALSE(train[8]->elupp.MinimumCurrent());
+}
+
+TEST_CASE("ELUPP: remote 124 caps excitation, leaves the EP stage, target and ED resistance alone") {
+	test::consist train;
+	addUnit(train, jumper, 75.);
+	addUnit(train, jumper, 75.);
+	auto &source{train[5].physics()};
+	auto &front{train[0].physics()};
+	source.elupp.Update(0.13, 110., 20., spinning, false);
+	REQUIRE(front.Wire124());
+	front.lowVoltage.Set110vAvailableForTest(true);
+	train[2]->lowVoltage.Set110vAvailableForTest(true);
+	for (auto *car : {&front, &train[2].physics()}) {
+		car->lineBreaker.Close();
+		car->brakes.electrodynamic.emuWorking = true;
+		car->TUHEX_Active = true;
+		car->TUHEX_StageActual = 3;
+	}
+	front.brakes.electrodynamic.resistance = front.brakes.electrodynamic.resistance1;
+	auto const resistance{front.brakes.electrodynamic.resistance};
+	front.Vadd = 280.;
+	REQUIRE(front.Current(10., 3000.) < 0.);
+	front.SeriesMotorDynamicBrake(0.);
+	CHECK(front.Vadd == 140.);
+	CHECK(front.TUHEX_StageActual == 3);
+	CHECK(front.TuhexCurrentTarget() == 457.5);
+	CHECK(front.brakes.electrodynamic.on);
+	CHECK(front.brakes.electrodynamic.resistance == resistance);
+	front.Vadd = 90.;
+	front.Current(10., 3000.);
+	CHECK(front.Vadd == 90.);
+	source.elupp.Update(0.01, 0., 20., rolling, false);
+	front.Vadd = 240.;
+	front.Current(10., 3000.);
+	CHECK(front.Vadd == 240.);
+}
+
+TEST_CASE("ELUPP: snapshot resumes the delay, then the low PSR hold independently of 124") {
+	test::vehicle unit{protectedMotor()};
+	start(unit.physics());
+	unit->elupp.Update(0.1, 110., 10., spinning, true);
+	simulation::snapshot::record saved{"vehicle", unit->Name};
+	simulation::snapshot::capture_mover(saved, unit.physics());
+	test::vehicle restored{protectedMotor()};
+	simulation::snapshot::apply_mover(restored.physics(), saved);
+	CHECK_FALSE(restored->Wire124());
+	restored->elupp.Update(0.025, 110., 10., spinning, true);
+	REQUIRE(restored->Wire124());
+	restored->elupp.Update(0.01, 110., 10., rolling, true);
+	restored->elupp.Update(0.01, 110., 10., rolling, true);
+	simulation::snapshot::record held{"vehicle", restored->Name};
+	simulation::snapshot::capture_mover(held, restored.physics());
+	simulation::snapshot::apply_mover(unit.physics(), held);
+	CHECK_FALSE(unit->Wire124());
+	CHECK(unit->Imin() == 185);
+	unit->SetMainCtrlPos(0);
+	tick(unit.physics());
+	unit->SetMainCtrlPos(4);
+	CHECK(unit->Imin() == 373);
+}
+
+TEST_CASE("ELUPP: a wheelset slide reaches four TUHEX regulators through two units in multiple") {
+	test::consist train;
+	addUnit(train, jumper, 45.);
+	addUnit(train, jumper, 45.);
+	REQUIRE(test::start_up(test::driving(train), wired));
+	auto &front{train[0].physics()};
+	auto &rear{train[5].physics()};
+	test::release_brakes(front);
+	test::drive(test::driving(train), wired, 20.0);
+	front.BrakeLevelSet(4);
+	train.run(3.0, wired);
+	REQUIRE_FALSE(front.Wire124());
+	for (int const index : {0, 2, 3, 5}) {
+		REQUIRE(train[index]->brakes.electrodynamic.on);
+		REQUIRE(train[index]->Vadd > 140.);
+	}
+	// Supply a sustained slide to the actual wheel solver on the rear car.
+	for (int step = 0; step < 15; ++step) {
+		rear.WheelsetsForTest().RestoreSlips(std::array{0., 0., -5., 0.});
+		train.step(wired);
+	}
+	for (int const index : {0, 2, 3, 5}) {
+		CAPTURE(index);
+		CHECK(train[index]->elupp.ContactClosed() == (index == 5));
+		CHECK(train[index]->Wire124());
+		CHECK(train[index]->Vadd <= 140.);
+		CHECK(train[index]->brakes.electrodynamic.on);
+	}
+	train.run(2.0, wired);
+	for (int const index : {0, 2, 3, 5}) {
+		CHECK_FALSE(train[index]->Wire124());
+		CHECK(train[index]->Vadd > 140.);
+	}
 }

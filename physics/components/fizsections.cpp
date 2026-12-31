@@ -1878,6 +1878,7 @@ void physics::Vehicle::LoadFIZ_Circuit(std::string const &Input)
 {
 
 	extract_value(CircuitRes, "CircuitRes", Input, "");
+	fiz::ReadNotNegative(elupp.config.resistance, "ELUPPResistance", Input);
 	extract_value(IminLo, "IminLo", Input, "");
 	extract_value(iminMed, "IminMed", Input, "");
 	fiz::ReadShare(loadWeigher.config.psrReduction, "PSRLoadReduction", Input, true);

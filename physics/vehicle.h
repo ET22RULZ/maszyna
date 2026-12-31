@@ -37,6 +37,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/devices.h"
 #include "physics/components/pantographs.h"
 #include "physics/components/maincircuit.h"
+#include "physics/components/elupp.h"
 #include "physics/components/lowvoltage.h"
 #include "physics/components/dieselgovernor.h"
 #include "physics/components/excitationprotection.h"
@@ -718,6 +719,8 @@ class Vehicle
 	LineBreaker lineBreaker; // the main circuit (physics/components/maincircuit.h)
 	LineContactors lineContactors;
 	Ngs3we ngs3we;
+	Elupp elupp;
+	bool Wire124() const;
 	ProtectionRelays protection;
 	PowerConverter converter;
 	ByEnd<basic_pantograph> pantographs;

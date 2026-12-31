@@ -624,6 +624,13 @@ void physics::Vehicle::compute_movement_(double const Deltatime)
 	// adjust motor overload relay threshold
 	updateOverloadThreshold();
 
+	// All cars have computed their wheel forces. Sample before stepping the
+	// local drum, so all TUHEX regulators read the same wire next force pass.
+	if (elupp.Enabled())
+	{
+		auto const supply{std::max(PowerCircuits[1].first, GetTrainsetVoltage(Coupling::power110v))};
+		elupp.Update(Deltatime, supply, travelSpeed, wheelsetAdhesion.SlipVelocities(), lineContactors.IsClosed());
+	}
 	updateResistorFans(Deltatime);
 
 	// the master controller set directly, not through IncMainCtrl()/DecMainCtrl() (AI, consist): the locked shunt follows it as well

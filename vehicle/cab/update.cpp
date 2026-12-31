@@ -199,7 +199,7 @@ void updatePoweredSecondUnitLamps(TTrain &train, TDynamicObject const *secondUni
 
 	train.btLampkaStycznB.Turn(physics->LineContactorsLampLit()); // mozna prowadzic rozruch
 	// hunter-271211: sygnalizacja poslizgu w pierwszym pojezdzie, gdy wystapi w drugim
-	if (physics->SlippingWheels())
+	if (!controlled->elupp.Enabled() && physics->SlippingWheels())
 	{
 		// Ra 2014-12: lokomotywy 181/182 dostają SlippingWheels po zahamowaniu powyżej 2.85 bara i buczały
 		auto const veldiff{(train.Dynamic()->GetVelocity() - tachoVelocity) / controlled->Vmax()};
@@ -997,7 +997,9 @@ void TTrain::updateEngineGauges()
 // sets the lamps of the wheel slip, the compressors, the dynamic brake permit and the active cab
 void TTrain::updateBasicLamps()
 {
-	if (controlled->SlippingWheels())
+	if (controlled->elupp.Enabled())
+		btLampkaPoslizg.Turn(controlled->Wire124());
+	else if (controlled->SlippingWheels())
 	{
 		// Ra 2014-12: lokomotywy 181/182 dostają SlippingWheels po zahamowaniu powyżej 2.85 bara i buczały
 		double veldiff = (DynamicObject->GetVelocity() - fTachoVelocity) / controlled->Vmax();
