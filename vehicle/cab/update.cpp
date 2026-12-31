@@ -1413,8 +1413,9 @@ void TTrain::updateBrakeControllers()
 		{ // Ra: nie najlepsze miejsce, ale na początek gdzieś to dać trzeba
 			// Firleju: dlatego kasujemy i zastepujemy funkcją w Console
 			auto const b{brakeHandleFromConsole(*occupied)};
-			ggBrakeCtrl.UpdateValue(b); // przesów bez zaokrąglenia
 			occupied->BrakeLevelSet(b);
+			auto const snapped{occupied->brakes.config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408};
+			ggBrakeCtrl.UpdateValue(snapped ? static_cast<float>(occupied->brakes.HandlePositionSmooth()) : b);
 		}
 		else
 #endif

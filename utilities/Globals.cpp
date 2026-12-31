@@ -688,6 +688,7 @@ constexpr auto simulationSettings{std::to_array<plain_setting>({
     {"physics.roadsimple", &readSetting<&global_settings::physics_roadsimple>},
     {"physics.parallelupdate", &readSetting<&global_settings::physics_parallelupdate>},
     {"physics.lod", &readSetting<&global_settings::physics_lod>},
+    {"physics.legacyfve408", &readSetting<&global_settings::legacyFve408>},
     {"physics.pipewake", &readSetting<&global_settings::physics_pipewake>},
     {"performance.multithreading", &readSetting<&global_settings::performance_multithreading>},
     {"enabletraction", &readSetting<&global_settings::bEnableTraction>},
@@ -2921,6 +2922,7 @@ global_settings::export_as_text( std::ostream &Output ) const {
     export_as_text( Output, "physics.roadsimple", physics_roadsimple );
     export_as_text( Output, "physics.parallelupdate", physics_parallelupdate );
     export_as_text( Output, "physics.lod", physics_lod );
+    export_as_text( Output, "physics.legacyfve408", legacyFve408 );
     export_as_text( Output, "physics.pipewake", physics_pipewake );
     export_as_text( Output, "performance.multithreading", performance_multithreading );
     export_as_text( Output, "debug.memorystats", debug_memorystats );

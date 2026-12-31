@@ -437,7 +437,7 @@ TEST_CASE("EW58: a mixed load changes the two field currents under the same EP c
 	REQUIRE(test::start_up(test::driving(train), wired));
 	test::release_brakes(front);
 	test::drive(test::driving(train), wired, 20.0);
-	front.BrakeLevelSet(3);
+	front.BrakeLevelSet(3.5); // EP 14: first notch of ED II
 	train.run(4.0, wired);
 	REQUIRE(front.brakes.electrodynamic.on);
 	REQUIRE(rear.brakes.electrodynamic.on);
@@ -668,7 +668,7 @@ TEST_CASE("ELUPP: a wheelset slide reaches four TUHEX regulators through two uni
 	auto &rear{train[5].physics()};
 	test::release_brakes(front);
 	test::drive(test::driving(train), wired, 20.0);
-	front.BrakeLevelSet(4);
+	front.BrakeLevelSet(4.5); // EP 18: first notch of ED III
 	train.run(3.0, wired);
 	REQUIRE_FALSE(front.Wire124());
 	for (int const index : {0, 2, 3, 5}) {
@@ -692,4 +692,54 @@ TEST_CASE("ELUPP: a wheelset slide reaches four TUHEX regulators through two uni
 		CHECK_FALSE(train[index]->Wire124());
 		CHECK(train[index]->Vadd > 140.);
 	}
+}
+
+TEST_CASE("FVE408: EP 1 opens SL without ED, NH changes stage on both motor cars") {
+	test::consist train;
+	prepare(train, 75.0);
+	auto &front{train[0].physics()};
+	auto &rear{train[2].physics()};
+	REQUIRE(front.IncMainCtrl(1));
+	train.run(1.0, wired);
+	REQUIRE(front.lineContactors.IsClosed());
+	REQUIRE(rear.lineContactors.IsClosed());
+	front.BrakeLevelSet(0.25);
+	train.step(wired);
+	for (auto const *car : {&front, &rear}) {
+		CHECK_FALSE(car->lineContactors.IsClosed());
+		CHECK_FALSE(car->TUHEX_Active);
+		CHECK_FALSE(car->brakes.electrodynamic.on);
+	}
+	for (int step = 1; step <= 20; ++step) {
+		CAPTURE(step);
+		front.BrakeLevelSet(step * 0.25);
+		train.step(wired);
+		int const stage{(step >= 2) + (step >= 14) + (step >= 18)};
+		CHECK(front.TUHEX_StageActual == stage);
+		CHECK(rear.TUHEX_StageActual == stage);
+	}
+	front.BrakeLevelSet(6);
+	train.step(wired);
+	CHECK_FALSE(front.TUHEX_Active);
+	CHECK_FALSE(rear.TUHEX_Active);
+}
+
+TEST_CASE("FVE408: EP 1 still brakes the trailer above the ED blending speed") {
+	test::consist train;
+	prepare(train, 75.0);
+	auto &front{train[0].physics()};
+	auto &trailer{train[1].physics()};
+	train.run(5.0, wired);
+	REQUIRE(trailer.Vel > trailer.brakes.emuDynamic.epMaxSpeed);
+	REQUIRE(trailer.brakes.cylinderPressure < 0.05);
+	front.BrakeLevelSet(0.25);
+	train.run(3.0, wired);
+	CHECK_FALSE(front.TUHEX_Active);
+	auto const epOnlyPressure{trailer.brakes.cylinderPressure};
+	CHECK(epOnlyPressure > 0.05);
+	front.BrakeLevelSet(0.5);
+	train.run(4.0, wired);
+	CHECK(front.TUHEX_Active);
+	CHECK(trailer.Vel > trailer.brakes.emuDynamic.epMaxSpeed);
+	CHECK(trailer.brakes.cylinderPressure < epOnlyPressure);
 }

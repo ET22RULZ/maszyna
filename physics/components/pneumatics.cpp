@@ -11,6 +11,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "physics/vehicle.h"
+#include "physics/fve408.h"
 #include "physics/oerlikonest.h"
 #include "utilities/globalsimulation.h"
 #include "utilities/Logs.h"
@@ -34,9 +35,19 @@ http://mozilla.org/MPL/2.0/.
 
 // Nastawianie hamulców
 
+bool physics::Braking::AtEmergency() const
+{
+	// BCPN bounds the legacy pressure table (6 on EW58), not the travel of this valve.
+	if (config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408)
+		return HandlePositionReal() == fve408::emergency;
+	return HandlePosition() == driverValve->GetPos(bh_EB);
+}
+
 void physics::Vehicle::BrakeLevelSet(double b)
 { // ustawienie pozycji hamulca na wartość (b) w zakresie od -2 do BrakeCtrlPosNo
 	// jedyny dopuszczalny sposób przestawienia hamulca zasadniczego
+	if (brakes.config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408)
+		b = fve408::Position(b);
 	if (brakes.HandlePositionSmooth() == b)
 		return; // nie przeliczać, jak nie ma zmiany
 	brakes.SetHandlePositionSmooth(b);
@@ -809,7 +820,7 @@ void physics::Vehicle::UpdateMainValve(double dt)
 			brakes.driverValveFlow = brakes.driverValve->GetPF(0, brakePipe.Pressure(), temp, dt, brakes.equivalentPipePressure);
 		}
 	}
-	else if (brakes.HandlePosition() == brakes.driverValve->GetPos(bh_EB))
+	else if (brakes.AtEmergency())
 	{
 		brakes.driverValveFlow = brakes.driverValve->GetPF(brakes.HandlePositionReal(), brakePipe.Pressure(), temp, dt, brakes.equivalentPipePressure);
 	}
@@ -844,7 +855,7 @@ double physics::Vehicle::MainValveSupply()
 double physics::Vehicle::MainValveHandlePosition() const
 {
 	double pos = brakes.HandlePositionReal();
-	if (SpeedCtrlUnit.IsActive && SpeedCtrlUnit.BrakeIntervention && !SpeedCtrlUnit.Standby && brakes.HandlePosition() != brakes.driverValve->GetPos(bh_EB))
+	if (SpeedCtrlUnit.IsActive && SpeedCtrlUnit.BrakeIntervention && !SpeedCtrlUnit.Standby && !brakes.AtEmergency())
 	{
 		pos = brakes.driverValve->GetPos(bh_NP);
 		if (SpeedCtrlUnit.BrakeInterventionBraking)
@@ -981,6 +992,18 @@ void physics::Vehicle::UpdateDistributorSettings()
 	} // switch
 }
 
+// The local and the remote distributor see the same combined signal.
+// On EP1 the integer part requests ED. At the first NH step there is
+// no ED to replace the pneumatic effort, even above the blending speed.
+void physics::Braking::SetEmuEP(double const demand, double const speed, double const current)
+{
+	bool const epOnly{config.distributorType == TBrakeValve::EP1 && demand < 1.0 && !Global.legacyFve408};
+	bool const trailer{emuDynamic.epMaxSpeed > 0.001 && speed > emuDynamic.epMaxSpeed};
+	bool const motor{emuDynamic.epMinCurrent > 0.001 && std::abs(current) > emuDynamic.epMinCurrent};
+	bool const cutOut{!epOnly && electrodynamic.emuWorking && (trailer || motor)};
+	distributor->SetEPS(cutOut ? 0.0 : demand);
+}
+
 // the ep brake of the FVel6 and FVE408 handles, passed along the unit
 void physics::Vehicle::UpdateEPBrake()
 {
@@ -992,16 +1015,11 @@ void physics::Vehicle::UpdateEPBrake()
 
 	brakes.electrodynamic.emuWorking = EpForce > 0.001 ? lowVoltage.Is110vAvailable() : true;
 
-	double temp1 = EpForce;
-	if (brakes.emuDynamic.epMaxSpeed > 0.001 && Vel > brakes.emuDynamic.epMaxSpeed && brakes.electrodynamic.emuWorking)
-		temp1 = 0;
-	if (brakes.emuDynamic.epMinCurrent > 0.001 && abs(Im) > brakes.emuDynamic.epMinCurrent && brakes.electrodynamic.emuWorking)
-		temp1 = 0;
-	brakes.distributor->SetEPS(temp1);
+	brakes.SetEmuEP(EpForce, Vel, Im);
 	TUHEX_StageActual = static_cast<int>(EpForce);
 	TUHEX_Active = TUHEX_StageActual > 0;
 	// EP can arrive after this car has stepped its controller. Drop SL in the same frame.
-	if (ngs3we.config.enabled && TUHEX_Active && lineContactors.IsClosed())
+	if (ngs3we.config.enabled && EpForce > 0.0 && lineContactors.IsClosed())
 		updateNgs3we(0.0, true);
 	// Ra 2014-11: na tym się wysypuje, ale nie wiem, w jakich warunkach
 	SendCtrlToNext(VehicleCommand::brake, EpForce, CabActive);

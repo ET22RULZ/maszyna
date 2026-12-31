@@ -26,6 +26,7 @@ http://mozilla.org/MPL/2.0/.
 #include "scripting/PyInt.h"
 #include "input/command.h"
 #include "input/knorrbrakedetent.h"
+#include "input/fve408detent.h"
 #include "scripting/pythonscreenviewer.h"
 #include "scripting/scriptscreens.h"
 #include "utilities/dictionary.h"
@@ -1163,6 +1164,8 @@ private:
     void placeCabSounds(int const cabindex);
     void moveIndependentBrake(float steps, bool increase, bool pressed);
     knorr_brake::KeyDetent knorrBrakeKeyDetent;
+    fve408::KeyDetent trainBrakeDetent;
+    bool moveFve408(command_data const &command, bool increase);
     // loads the cab of the given number, or another cab the .mmd defines where it has no such cab
     bool initializeCabOrFallback(int CabNo, std::string const &FileName);
     int missingCabIndex{-1}; // the occupied cab the .mmd has no definition for, while another cab is loaded in its place

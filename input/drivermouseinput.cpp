@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "input/drivermouseinput.h"
+#include "input/fve408detent.h"
 #ifdef __APPLE__
 #include "input/scrollstep.h"
 #endif
@@ -38,6 +39,7 @@ mouse_slider::bind( user_command const &Command ) {
     m_universal.reset();
     m_universaldrag.reset();
     knorrBrakeDetent.reset();
+    fve408DragStart.reset();
 
     auto const *train { simulation::Train };
     physics::Vehicle const *vehicle { nullptr };
@@ -99,6 +101,8 @@ mouse_slider::bind( user_command const &Command ) {
             break;
         }
         case user_command::trainbrakeset: {
+            if (vehicle->brakes.config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408)
+                fve408DragStart = vehicle->brakes.HandlePositionSmooth();
             m_valuerange = 1.0;
             m_value = ( vehicle->brakes.HandlePositionSmooth() - vehicle->brakes.driverValve->GetPos( bh_MIN ) ) / ( vehicle->brakes.driverValve->GetPos( bh_MAX ) - vehicle->brakes.driverValve->GetPos( bh_MIN ) );
             m_analogue = true;
@@ -175,6 +179,7 @@ mouse_slider::release() {
     m_universal.reset();
     m_universaldrag.reset();
     knorrBrakeDetent.reset();
+    fve408DragStart.reset();
     Application.set_cursor_pos( m_cursorposition.x, m_cursorposition.y );
     Application.set_cursor( GLFW_CURSOR_NORMAL );
 }
@@ -201,6 +206,8 @@ mouse_slider::on_move( double const Mousex, double const Mousey ) {
     m_value = m_analogue ? (controledge - mousey) / controlsize : std::floor((controledge - mousey) / stepsize);
     if( m_invertrange ) {
         m_value = ( m_analogue ? 1.0 : m_valuerange ) - m_value; }
+    if (fve408DragStart)
+        m_value = fve408::Drag(*fve408DragStart, m_value * fve408::off) / fve408::off;
     if (knorrBrakeDetent) {
         m_value = knorrBrakeDetent->Move(m_value);
     }

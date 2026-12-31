@@ -190,7 +190,7 @@ void physics::ConsistBrakeBlending::UpdateShuntMode(Step &state, Vehicle &Lead)
 void physics::ConsistBrakeBlending::ComputeDemand(Step &state, Vehicle &Lead, double const dt1)
 {
     state.demand = state.amax * state.LBR * state.mass;
-    if ((Lead.brakes.HandlePosition() == Lead.brakes.driverValve->GetPos(bh_EB)
+    if ((Lead.brakes.AtEmergency()
         && Lead.inductionMotor.braking.cylinderPressureGain < 0.001) ||
         Lead.brakes.emergencyValve.flow > 0)
         state.demand = state.amax * state.mass; // safety loop - full service braking
@@ -300,7 +300,7 @@ void physics::ConsistBrakeBlending::ComputeElectrodynamicDemand(Step &state, Veh
             Lead.brakes.blending.edDelayTimer = state.FrED > 0 ? -Lead.brakes.blending.edNextDelay : -Lead.brakes.blending.edFirstDelay;
         }
     }
-    if ((Lead.brakes.HandlePosition() == Lead.brakes.driverValve->GetPos(bh_EB) || Lead.IsMainCtrlEmergencyLoop())
+    if ((Lead.brakes.AtEmergency() || Lead.IsMainCtrlEmergencyLoop())
         && Lead.inductionMotor.braking.cylinderPressureGain < 0.001) {
         state.edDemand = 0; // safety loop - without ED
         state.handingOver.wantedED = 0;

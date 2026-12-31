@@ -621,8 +621,10 @@ bool physics::Ngs3we::Return(double const dt)
 
 bool physics::Vehicle::updateNgs3we(double const dt, bool const contactorsOff)
 {
-	ngs3we.UpdateInterlock(IsMainCtrlNoPowerPos(), TUHEX_Active);
-	auto const cutOff{contactorsOff || IsMainCtrlNoPowerPos() || ngs3we.TractionLocked() || TUHEX_Active || brakes.electrodynamic.on};
+	// NH 9-10 opens at EP 1, one notch before TUHEX is requested.
+	bool const braking{TUHEX_Active || EpForce > 0.0};
+	ngs3we.UpdateInterlock(IsMainCtrlNoPowerPos(), braking);
+	auto const cutOff{contactorsOff || IsMainCtrlNoPowerPos() || ngs3we.TractionLocked() || braking || brakes.electrodynamic.on};
 	if (cutOff || !lineContactors.IsClosed())
 	{
 		elupp.ReleaseMinimum();

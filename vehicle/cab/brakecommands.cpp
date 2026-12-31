@@ -337,8 +337,23 @@ void TTrain::OnCommand_universalbrakebutton3(TTrain *Train, command_data const &
 	}
 }
 
+bool TTrain::moveFve408(command_data const &command, bool increase)
+{
+	if (occupied->brakes.config.driverValveType != TBrakeHandle::FVE408 || Global.legacyFve408)
+		return false;
+	if (command.action != GLFW_RELEASE)
+	{
+		auto const current{occupied->brakes.HandlePositionSmooth()};
+		auto const travel{std::max(0.0, Global.brake_speed * command.time_delta)};
+		set_train_brake(trainBrakeDetent.Move(current, increase, command.action == GLFW_PRESS, travel));
+	}
+	return true;
+}
+
 void TTrain::OnCommand_trainbrakeincrease(TTrain *Train, command_data const &Command)
 {
+	if (Train->moveFve408(Command, true))
+		return;
 	if (Command.action == GLFW_REPEAT && Train->occupied->brakes.config.driverValveType == TBrakeHandle::FV4a)
 		Train->occupied->BrakeLevelAdd(Global.brake_speed * Command.time_delta * Train->occupied->brakes.config.handlePositions);
 	else if (Command.action == GLFW_PRESS && Train->occupied->brakes.config.driverValveType != TBrakeHandle::FV4a)
@@ -347,6 +362,8 @@ void TTrain::OnCommand_trainbrakeincrease(TTrain *Train, command_data const &Com
 
 void TTrain::OnCommand_trainbrakedecrease(TTrain *Train, command_data const &Command)
 {
+	if (Train->moveFve408(Command, false))
+		return;
 	if (Command.action == GLFW_REPEAT && Train->occupied->brakes.config.driverValveType == TBrakeHandle::FV4a)
 		Train->occupied->BrakeLevelAdd(-Global.brake_speed * Command.time_delta * Train->occupied->brakes.config.handlePositions);
 	else if (Command.action == GLFW_PRESS && Train->occupied->brakes.config.driverValveType != TBrakeHandle::FV4a)
@@ -404,7 +421,8 @@ void TTrain::OnCommand_trainbrakefirstservice(TTrain *Train, command_data const 
 	if (Command.action == GLFW_PRESS)
 	{
 
-		Train->set_train_brake(1);
+		auto const firstEp{Train->occupied->brakes.config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408};
+		Train->set_train_brake(firstEp ? fve408::step : 1.0);
 	}
 }
 
@@ -414,7 +432,11 @@ void TTrain::OnCommand_trainbrakeservice(TTrain *Train, command_data const &Comm
 	if (Command.action == GLFW_PRESS)
 	{
 
-		Train->set_train_brake(Train->occupied->brakes.config.handlePositions / 2 + (Train->occupied->brakes.config.driverValveType == TBrakeHandle::FV4a ? 1 : 0));
+		auto const &config{Train->occupied->brakes.config};
+		if (config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408)
+			Train->set_train_brake(fve408::epMax / 2);
+		else
+			Train->set_train_brake(config.handlePositions / 2 + (config.driverValveType == TBrakeHandle::FV4a ? 1 : 0));
 	}
 }
 
@@ -424,7 +446,9 @@ void TTrain::OnCommand_trainbrakefullservice(TTrain *Train, command_data const &
 	if (Command.action == GLFW_PRESS)
 	{
 
-		Train->set_train_brake(Train->occupied->brakes.config.handlePositions - 1);
+		auto const &config{Train->occupied->brakes.config};
+		auto const fullEp{config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408};
+		Train->set_train_brake(fullEp ? fve408::epMax : config.handlePositions - 1);
 	}
 }
 

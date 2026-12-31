@@ -11,6 +11,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "physics/vehicle.h"
+#include "utilities/globalsimulation.h"
 #include "physics/oerlikonest.h"
 #include "utilities/Logs.h"
 #include "utilities/Timer.h"
@@ -142,6 +143,8 @@ bool physics::Vehicle::CheckLocomotiveParameters(bool ReadyFlag, int /*Dir*/)
 
 	actFlowSpeed = 0.0;
 	brakes.SetHandlePositionReal(brakes.HandlePosition());
+	if (brakes.config.driverValveType == TBrakeHandle::FVE408 && !Global.legacyFve408)
+		brakes.SetHandlePositionSmooth(brakes.HandlePositionReal());
 
 	if (brakes.config.independentValveType == TBrakeHandle::Knorr)
 		brakes.SetIndependentPosition(0.5);

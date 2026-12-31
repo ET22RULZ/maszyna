@@ -1777,17 +1777,17 @@ class TFVel6 : public TDriverHandle
 	using TDriverHandle::TDriverHandle;};
 
 /// <summary>
-/// FVE408 — newer combined EP + pneumatic brake handle (10 positions).
-/// EP intensity is set to fixed steps for positions 1..5.
+/// FVE408: 20 EP steps and continuously metered pneumatic release and application.
 /// </summary>
 class TFVE408 : public TDriverHandle
 {
 
   private:
+	double legacyFlow(double i_bcp, double PP, double HP, double dt);
 	/// <summary>Current EP intensity reported by the handle.</summary>
 	double EPS = 0.0;
 	/// <summary>Lookup of bh_* function codes to handle position values.</summary>
-	static std::array<double, 11> const pos_table; // = {-1, 6, -1, 0, 6, 4, 4.7, 5, -1, 0, 1};
+	static std::array<double, 11> const pos_table;
 	/// <summary>Local control pressure (mirrors PP).</summary>
 	double CP = 0.0;
 

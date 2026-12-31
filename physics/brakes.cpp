@@ -15,6 +15,8 @@ Copyright (C) 2007-2014 Maciej Cierniak
 #include "stdafx.h"
 #include <numbers>
 #include "physics/brakes.h"
+#include "physics/fve408.h"
+#include "utilities/globalsimulation.h"
 #include <typeinfo>
 #include "physics/vehicle.h"
 #include "utilities/utilities.h"
@@ -4898,18 +4900,37 @@ void TFVel6::Init(double Press)
 
 //---FVE408---
 
-/// <summary>
-/// Computes brake-pipe flow for the FVE408 combined handle. Splits the flow
-/// behaviour into release (positions &lt; 6.5), brake (7.5..8.5), emergency
-/// (8.5..9.5) and locked positions; sets EPS to fixed steps at detents 1..5.
-/// </summary>
-/// <param name="i_bcp">Continuous handle position.</param>
-/// <param name="PP">Brake pipe pressure [bar].</param>
-/// <param name="HP">High-pressure source [bar].</param>
-/// <param name="dt">Time step [s].</param>
-/// <param name="ep">EP / equalising input (unused).</param>
-/// <returns>Brake pipe volume change for this step.</returns>
-double TFVE408::GetPF(double i_bcp, double PP, double HP, double dt, double ep)
+// Retain the old port areas at full release, full service and emergency.
+// Meter the area, leaving the pressure dependence and the flow sign to PF.
+double TFVE408::GetPF(double i_bcp, double PP, double HP, double dt, double)
+{
+	if (Global.legacyFve408)
+		return legacyFlow(i_bcp, PP, HP, dt);
+
+	auto const position{fve408::Position(i_bcp)};
+	CP = PP;
+	EPS = fve408::Demand(position);
+	double flow{0.0};
+	if (position < fve408::lap)
+	{
+		auto const opening{std::clamp((fve408::lap - position) / (fve408::lap - fve408::running), 0.0, 1.0)};
+		auto const supply{std::min(5.0, HP)};
+		if (supply > PP)
+			flow = PF(supply, PP, 0.02 * opening) * dt;
+	}
+	else if (position <= fve408::emergency)
+	{
+		auto const opening{(position - fve408::lap) / (fve408::emergency - fve408::lap)};
+		flow = PF(0.0, PP, 0.04 * opening) * dt;
+	}
+
+	Sounds[s_fv4a_u] = std::max(0.0, -flow);
+	Sounds[s_fv4a_b] = position < fve408::emergency ? std::max(0.0, flow) : 0.0;
+	Sounds[s_fv4a_e] = position == fve408::emergency ? flow : 0.0;
+	return flow;
+}
+
+double TFVE408::legacyFlow(double i_bcp, double PP, double HP, double dt)
 {
 	static int const LBDelay = 100;
 

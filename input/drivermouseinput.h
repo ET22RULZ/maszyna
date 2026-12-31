@@ -61,6 +61,7 @@ private:
     std::optional<int> m_universal; // the universal control dragged, if any
     std::optional<universal_drag::drag> m_universaldrag;
     std::optional<knorr_brake::MouseDetent> knorrBrakeDetent;
+    std::optional<double> fve408DragStart;
     double m_value { 0.0 };
     double m_valuerange { 0.0 };
     bool m_analogue { false };

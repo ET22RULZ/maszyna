@@ -298,16 +298,13 @@ bool physics::Vehicle::RunBrakeCommand(VehicleCommand const Command, double CVal
 	{
 		if (CValue1 < 0.001)
 			brakes.electrodynamic.emuWorking = true;
-		double temp1 = CValue1;
-		if (brakes.emuDynamic.epMaxSpeed > 0.001 && Vel > brakes.emuDynamic.epMaxSpeed && brakes.electrodynamic.emuWorking)
-			temp1 = 0;
-		if (brakes.emuDynamic.epMinCurrent > 0.001 && abs(Im) > brakes.emuDynamic.epMinCurrent && brakes.electrodynamic.emuWorking)
-			temp1 = 0;
-		brakes.distributor->SetEPS(temp1);
+		brakes.SetEmuEP(CValue1, Vel, Im);
+		if (ngs3we.config.enabled)
+			EpForce = CValue1;
 		TUHEX_StageActual = static_cast<int>(CValue1);
 		TUHEX_Active = TUHEX_StageActual > 0;
 		// EP can arrive after this car has stepped its controller. Drop SL in the same frame.
-		if (ngs3we.config.enabled && TUHEX_Active && lineContactors.IsClosed())
+		if (ngs3we.config.enabled && EpForce > 0.0 && lineContactors.IsClosed())
 			updateNgs3we(0.0, true);
 		if (CValue1 < 0.001)
 			brakes.electrodynamic.emuWorking = true;

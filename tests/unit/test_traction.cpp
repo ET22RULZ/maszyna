@@ -169,15 +169,14 @@ TEST_CASE("traction: the field shunting relays of the diesel-electric locomotive
 }
 
 TEST_CASE("traction: the stages of the EW58's electrodynamic brake, set by the positions of its ep handle") {
-	// the FVE408's positions 1 to 5 give the ep brake's strength, whose whole part is the stage of the motors'
-	// brake (TUHEX): 1, 1, 2, 3, 3; over 100 km/h the motors brake at the first stage alone
+	// NH requests ED I/II/III from EP 2/14/18. Above 100 km/h excitation is limited to ED I.
 	scenario scenario{"traction/ew58 brake stages", motion() + traction() + brakes()};
 	for (auto const *car : {"ew58_v1/ew58-sa", "ew58_v1/ew58-d", "ew58_v1/ew58-sb"}) {
 		scenario.add(car, scenario.train().size() == 0 ? 1 : 0, test::consist::full_coupling, 115.0);
 	}
 	REQUIRE(scenario.start_up());
 	auto &ew58{scenario.cab()};
-	for (auto const &[position, stage] : {std::pair{1, 1}, std::pair{3, 2}, std::pair{4, 3}, std::pair{2, 1}, std::pair{5, 3}}) {
+	for (auto const &[position, stage] : {std::pair{0.5, 1}, std::pair{3.5, 2}, std::pair{4.5, 3}, std::pair{3.25, 1}, std::pair{5.0, 3}}) {
 		CAPTURE(position);
 		scenario.act(std::format("position {}", position));
 		ew58.BrakeLevelSet(position);

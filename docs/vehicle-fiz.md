@@ -381,6 +381,28 @@ up to an empty line or another section, are the table of the brake pressures.
 
 A vehicle starts with the brake set to `P`; to `G` when `BrakeDelays` has it and no `R`, to `R` when it has `R` and no `G`.
 
+#### FVE408
+
+With `BrakeHandle=FVE408`, keep the existing pressure table and `BCPN`. The valve uses the following continuous handle
+coordinates for `brakectrl:` and controller input. The marks follow 3WE 0159-2, volume II, figure 43 and the NH contact table.
+
+| Handle coordinate | Mark on the valve | Action |
+| --- | --- | --- |
+| 0 | 2 | Running, EP released |
+| 0.25 | EP 1 | Cut traction on NGS-3WE, no ED request |
+| 0.5 to 3.25 | EP 2 to 13 | ED I |
+| 3.5 to 4.25 | EP 14 to 17 | ED II |
+| 4.5 to 5 | EP 18 to 20, ending at mark 6 | ED III |
+| 6 | 7 | Pneumatic release, supply regulated to 5 bar |
+| 7 | 8 | Lap, both ports closed |
+| 9 | 9 | Fully open exhaust, emergency |
+| 10 | Off | Valve isolated |
+
+Each EP step adds 5% of the load-dependent EP target. Between marks 8 and 7 the supply port opens linearly, and between
+8 and 9 the exhaust port opens linearly. Flow also depends on the pressure difference. Coordinate 8 gives half exhaust.
+Holding the increase or decrease key takes the handle to the next stop at the end of a range. Release and press again
+to pass the stop. A mouse drag has the same limit. Use the separate cut-out command to isolate the valve.
+
 ### Controllers
 
 | Key | Default | Meaning |

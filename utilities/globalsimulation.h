@@ -41,6 +41,7 @@ struct GlobalSimulation : GlobalSession {
     // physics.lod: AI consists running a train order farther than this from the player's train and the camera [m] go
     // kinematically, at the speed their driver wants, without the forces and the brakes; 0 = off. see vehicle_table::update()
     double physics_lod{ 5000.0 };
+    bool legacyFve408{ false }; // physics.legacyfve408: restore the old five EP steps and fixed pneumatic ports
     float physics_pipewake{ 0.f }; // bar: air flowing along a pipe wakes the physics of a vehicle when it changes its pressure by more than this. 0: any flow does
     bool performance_multithreading{ true }; // work split over the logical cores of the machine (worker_pool), as many as each job is worth
     bool bnewAirCouplers{ true };

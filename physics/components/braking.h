@@ -274,6 +274,8 @@ struct Braking
 	double pipeFlow = 0.0; // of the brake pipe,
 	double driverValveFlow = 0.0; // through the driver's valve,
 	double independentValveFlow = 0.0; // through the valve of the independent brake
+	bool AtEmergency() const;
+	void SetEmuEP(double demand, double speed, double current);
 	int const &HandlePosition() const { return handlePosition; } // the position of the driver's valve
 	void SetHandlePosition(int const Value) { handlePosition = Value; }
 	double const &HandlePositionReal() const { return handlePositionReal; } // the same, continuous, of the FV4a

@@ -176,6 +176,7 @@ empty value. A **level** is `no`, `low`, `medium` or `high`, or a number 0 to 3;
 | `physics.fixedstep` | yes/no | yes | – | The physics goes in steps of 10 ms whatever the frame rate. Not in a network session |
 | `physics.sleepheld` | yes/no | yes | yes | Vehicles standing on their brakes aren't worked out |
 | `physics.lod` | metres | 5000 | – | AI trains farther than this from the player and the camera go without forces and brakes; 0: off |
+| `physics.legacyfve408` | yes/no | no | – | Restore the five EP steps, fixed pneumatic openings and old handle controls on all FVE408 valves |
 | `physics.pipewake` | bar | 0 | – | A standing vehicle wakes when the pressure in its pipe changes by more; 0: at any flow |
 | `physics.parallelupdate` | yes/no | yes | – | The vehicles are updated in stages, their movement by threads; also with `physics.lod` |
 | `physics.parallelchecks` | yes/no | yes | – | The checks of the vehicles at switches, crossings and buffer stops are done by threads |
