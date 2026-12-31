@@ -113,8 +113,12 @@ double physics::Vehicle::Current(double n, double U)
 	{ // wlaczone...
 		if (elupp.ContactClosed())
 		{
-			R += elupp.config.resistance;
-			ResistorsFlag = true;
+			// SPR restores sections of the starting bank already bypassed by the drum.
+			// At position 1 both 0-R1 and R1-R2 are still in circuit.
+			auto const bypassed{std::max(0.0, RList[1].R - RList[MainCtrlActualPos].R)};
+			auto const inserted{std::min(elupp.config.resistance, bypassed)};
+			R += inserted;
+			ResistorsFlag = ResistorsFlag || inserted > 0.0;
 		}
 		MotorCurrent = SeriesMotorCurrent(n, U, R, Mn);
 	}

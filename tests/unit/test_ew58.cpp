@@ -465,7 +465,7 @@ namespace {
 
 test::definition protectedMotor(std::string_view const name = "ew58-sa") {
 	// The old Sb fixture spells the front interface CControlType. Use the actual EW58 jumper.
-	return weighedMotor(name).set("BuffCoupl1", "ControlType", "ew58").set("Wheels", "AdhesionModel", "Polach").set("Circuit", "ELUPPResistance", 1.0);
+	return weighedMotor(name).set("BuffCoupl1", "ControlType", "ew58").set("Wheels", "AdhesionModel", "Polach").set("Circuit", "ELUPPResistance", 6.324);
 }
 
 constexpr std::array rolling{0., 0., 0., 0.};
@@ -526,6 +526,36 @@ TEST_CASE("ELUPP: common acceleration or deceleration trips even at equal wheel 
 		relay.Update(0.01, 110., 20. + acceleration * 0.125, rolling, true);
 		CHECK_FALSE(relay.ContactClosed());
 		CHECK(relay.MinimumCurrent());
+	}
+}
+
+TEST_CASE("ELUPP: SPR can only restore the bypassed part of sections 0-R1 and R1-R2") {
+	for (auto const *name : {"ew58-sa", "ew58-sb"}) {
+		for (auto const &[position, expected] : {std::pair{1, 17.001}, std::pair{2, 17.001}, std::pair{3, 13.897},
+		                                        std::pair{13, 6.324}, std::pair{22, 6.324}}) {
+			CAPTURE(name);
+			CAPTURE(position);
+			test::vehicle unit{protectedMotor(name)};
+			auto &car{unit.physics()};
+			start(car);
+			advance(car, position);
+			auto const before{car.Current(10., 3000.)};
+			REQUIRE(before > 0.);
+			car.elupp.Update(0.13, 110., 20., spinning, true);
+			REQUIRE(car.Wire124());
+			CHECK(car.elupp.MinimumCurrent());
+			auto const slipping{car.Current(10., 3000.)};
+			CHECK(slipping == doctest::Approx(car.SeriesMotorCurrent(10., 3000., expected + car.CircuitRes, 4)));
+			CHECK(car.ResistorsFlag);
+			car.Im = 0.;
+			tick(car);
+			CHECK(car.MainCtrlActualPos == position);
+			car.elupp.Update(0.01, 110., 20., rolling, true);
+			car.elupp.Update(0.01, 110., 20., rolling, true);
+			CHECK_FALSE(car.Wire124());
+			CHECK(car.Current(10., 3000.) == doctest::Approx(before));
+			CHECK(car.ResistorsFlag == (position < 13));
+		}
 	}
 }
 

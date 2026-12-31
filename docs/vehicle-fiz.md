@@ -1157,14 +1157,19 @@ The meanings in these tables complete the name of the key: `SeparateRes`, "of th
 | `TUHEX_Diff` | 10 | Its hysteresis |
 | `TUHEX_MinIw`, `TUHEX_MaxIw` | 60, 400 | Range of the excitation [A] |
 | `TUHEX_Stages` | 0 | Number of stages |
-| `ELUPPResistance` | 0 (off) | Part of R1 switched into the traction circuit by SPR [ohm] |
+| `ELUPPResistance` | 0 (off) | Maximum starting resistance restored by SPR [ohm] |
 
 ### EW58 wheel slip protection
 
-Set `ELUPPResistance` to a positive value on Sa and Sb with `CamshaftType=NGS-3WE` and
+Set `ELUPPResistance=6.324` on Sa and Sb with `CamshaftType=NGS-3WE` and
 `AdhesionModel=Polach` in `Wheels:`. The car must have four powered axles and series motors.
-Use the normal resistances with SPR closed in `RList:`, including the first position.
-The trial value of 1 ohm is an estimate. Leave the trailer D unchanged.
+Leave the trailer D unchanged.
+
+The EW58 sections 0–R1 (4.684 ohm) and R1–R2 (1.640 ohm) are already included in the 17.001 ohm
+of the first `RList:` position. SPR can restore only as much as the drum has bypassed. At position 1
+the relay still holds the drum and signals the slip. At position 2 it restores 6.324 ohm, bringing
+the starting resistance from 10.677 back to 17.001 ohm. The same 6.324 ohm is available up to
+position 22. Keep `CircuitRes` and the motor windings separate from the starting bank.
 
 The four CUP sensors compare rim speeds on the same car. A spread of 4 km/h or a change in rim
 speed of 2 m/s² in either direction must persist for 125 ms (midpoint of the specified range).
