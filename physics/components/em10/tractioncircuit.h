@@ -1,0 +1,76 @@
+/*
+This Source Code Form is subject to the
+terms of the Mozilla Public License, v.
+2.0. If a copy of the MPL was not
+distributed with this file, You can
+obtain one at
+http://mozilla.org/MPL/2.0/.
+*/
+
+#pragma once
+
+#include <array>
+
+namespace physics::em10
+{
+
+// 405E, motoring only. One PT and two series LKa-493 motors per bogie.
+// The two groups share the filter voltage, not their output voltages.
+class TractionCircuit
+{
+  public:
+	struct Config
+	{
+		double maxCurrent{310.0}; // per group [A]
+		double riseTime{6.0}; // zero to maxCurrent [s]
+		double inductance{0.0}; // LS plus both motors [H], zero for the static balance
+	};
+	Config config;
+
+	struct Inputs
+	{
+		double dt{}; // [s]
+		double voltage{}; // at CF [V]
+		double demand{}; // current ordered by NJH or UPZ [A]
+		std::array<bool, 2> enabled{}; // permission for each PT
+		std::array<double, 4> omega{}; // motor speeds in the direction of traction [rad/s], ST1..ST4
+	};
+
+	enum class Mode
+	{
+		off,
+		frequency,
+		pulseWidth,
+		highDuty,
+		continuous,
+	};
+
+	struct Pulse
+	{
+		Mode mode{Mode::off};
+		double frequency{}; // [Hz]
+		double onTime{}; // [s], zero when not switching
+	};
+
+	struct Group
+	{
+		double reference{}; // ramped current order [A]
+		double current{}; // armature current [A]
+		double duty{}; // mean voltage ratio
+		double fieldShare{}; // field current / armature current
+		std::array<double, 2> moment{}; // shaft torque of each motor [N m]
+
+		double LineCurrent() const { return duty * current; }
+		Pulse Switching() const;
+	};
+
+	using Groups = std::array<Group, 2>;
+	Groups const &Branches() const { return groups; }
+	double LineCurrent() const { return groups[0].LineCurrent() + groups[1].LineCurrent(); }
+	void Update(Inputs const &in);
+
+  private:
+	Groups groups{};
+};
+
+} // namespace physics::em10
