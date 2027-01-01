@@ -307,7 +307,11 @@ void updateSecondControllers(TTrain &train, bool const lowvoltagepower)
 // the reverser key
 void updateDirectionKey(TTrain &train)
 {
-	if (auto const *controlled{train.Controlled()}; controlled->TrainType() != train_type::emu)
+	if (auto const *controlled{train.Controlled()}; controlled->EM10Circuit())
+	{
+		train.ggDirKey.UpdateValue(static_cast<float>(controlled->EM10Switchgear().Status().selector), train.dsbReverserKey);
+	}
+	else if (controlled->TrainType() != train_type::emu)
 	{
 		train.ggDirKey.UpdateValue(static_cast<float>(double(controlled->DirActive)), train.dsbReverserKey);
 	}

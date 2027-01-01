@@ -90,18 +90,37 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 			config.notchCurrents[i] = config.maxCurrent * (i + 1) / em10::TractionCircuit::notchCount;
 		}
 	}
+	auto &filter{em10Switchgear.config};
+	if (engine.find(" FilterResistance=") != std::string::npos &&
+	    (!readNumber(extract_value("FilterResistance", engine), filter.resistance) || filter.resistance <= 0.0))
+	{
+		ErrorLog("FilterResistance must be positive in ohms");
+		return false;
+	}
+	if (engine.find(" FilterCapacitance=") != std::string::npos &&
+	    (!readNumber(extract_value("FilterCapacitance", engine), filter.capacitance) || filter.capacitance <= 0.0))
+	{
+		ErrorLog("FilterCapacitance must be positive in farads");
+		return false;
+	}
 	em10Circuit.emplace().config = config;
 	return true;
 }
 
-void physics::Vehicle::EM10TractionForce(double const dt)
+bool physics::Vehicle::SetEM10GroupContactors(bool const close)
 {
-	auto &circuit{*em10Circuit};
-	auto const direction{CabActive == 0 ? DirActive : DirAbsolute};
-	auto const voltage{std::abs(EngineVoltage)};
-	auto const notch{std::clamp(MainCtrlPowerPos(), 0, em10::TractionCircuit::notchCount)};
-	auto const active{MotorConnectorsCheck() && direction != 0 && voltage > 0.0 && notch > 0 && !brakes.electrodynamic.on};
-	if (active)
+	if (!em10Circuit)
+	{
+		return false;
+	}
+	// WG closes at NK and NJH zero, before a direction has been set.
+	auto const permitted{CabActive != 0 && DirActive == 0 && MainCtrlPos() == 0 && lineBreaker.IsClosed() &&
+	                     !FuseFlag && !equipmentFaults.HasAll(EquipmentFault::control) && !lineContactors.IsForcedOpen() && LineContactorsInterlockReleased()};
+	if (!em10Switchgear.SetGroups(close, permitted))
+	{
+		return false;
+	}
+	if (close)
 	{
 		lineContactors.Close();
 	}
@@ -109,12 +128,31 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	{
 		lineContactors.Open();
 	}
+	return true;
+}
+
+void physics::Vehicle::EM10TractionForce(double const dt)
+{
+	auto &circuit{*em10Circuit};
+	auto const voltage{lineBreaker.IsClosed() ? std::abs(EngineVoltage) : 0.0};
+	auto const &gear{em10Switchgear.Status()};
+	auto const ready{gear.bypass};
+	auto const charging{em10Switchgear.UpdateFilter(dt, voltage)};
+	if (!gear.armed || !lineContactors.IsClosed() || FuseFlag || lineContactors.IsForcedOpen() || !LineContactorsInterlockReleased() || CabActive == 0)
+	{
+		SetEM10GroupContactors(false);
+	}
+	auto const notch{std::clamp(MainCtrlPowerPos(), 0, em10::TractionCircuit::notchCount)};
+	// Until UPZ supplies the automatic order, PA and TA allow coasting only.
+	auto const active{MotorConnectorsCheck() && DirAbsolute != 0 && gear.selector * DirActive > 0 &&
+	                  ready && gear.bypass && gear.armed && notch > 0 && !brakes.electrodynamic.on && !em10Switchgear.Automatic()};
 	MainCtrlActualPos = active ? notch : 0;
 	ResistorsFlag = false;
 
 	auto const slips{wheelsetAdhesion.config.enabled ? wheelsetAdhesion.SlipVelocities() : std::span<double const>{}};
 	auto const ratio{2.0 * Transmision.Ratio / wheelDiameter};
-	em10::TractionCircuit::Inputs inputs{dt, voltage, active ? circuit.config.notchCurrents[notch - 1] : 0.0, {active, active}};
+	em10::TractionCircuit::Inputs inputs{dt, gear.voltage, active ? circuit.config.notchCurrents[notch - 1] : 0.0,
+	                                      active ? em10Switchgear.Groups(CabActive) : std::array<bool, 2>{}};
 	for (std::size_t axle = 0; axle < motorAtAxle.size(); ++axle)
 	{
 		auto const rim{axle < slips.size() ? travelSpeed + slips[axle] : nrotValue * std::numbers::pi * wheelDiameter};
@@ -124,11 +162,11 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 
 	auto const &groups{circuit.Branches()};
 	Im = std::max(groups[0].current, groups[1].current);
-	Itot = circuit.LineCurrent();
+	Itot = charging + circuit.LineCurrent();
 	EnginePower = voltage * Itot / 1000.0;
 
 	auto const force{em10WheelForces()};
-	ft = DirActive != 0 ? direction * force : 0.0;
+	ft = DirActive != 0 ? DirAbsolute * force : 0.0;
 	Fw = ft / nPoweredAxles;
 	Mw = Fw * wheelDiameter / 2.0;
 	motorMoment = Mw / Transmision.Ratio;

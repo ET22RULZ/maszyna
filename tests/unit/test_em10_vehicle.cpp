@@ -15,6 +15,8 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/vehicle.h"
 #include "simulation/simulationsnapshot.h"
 
+#include <cmath>
+
 namespace
 {
 std::string definition(std::string const &options = {}, int positions = 14)
@@ -26,14 +28,12 @@ std::string definition(std::string const &options = {}, int positions = 14)
 	       "\nCntrl. MCPN=" + std::to_string(positions) + " SCPN=0\n";
 }
 
-void prepare(physics::Vehicle &v, std::string const &options = {})
+void powerUp(physics::Vehicle &v, std::string const &options = {})
 {
 	REQUIRE(v.LoadFIZ_Text(definition("DCControl=Thyristor " + options)));
 	REQUIRE(v.EM10Circuit() != nullptr);
 	REQUIRE(v.CheckLocomotiveParameters(false, 1));
 	v.CabActive = 1;
-	v.DirActive = 1;
-	v.DirAbsolute = 1;
 	v.lineBreaker.Close();
 	v.protection.config.hasPressureSwitch = false;
 	v.pantographCircuit.SetSupplyVoltage(3000.0);
@@ -43,6 +43,15 @@ double step(physics::Vehicle &v, double dt = 0.01)
 {
 	v.Drive().UpdateEngineVoltage(v, dt);
 	return v.TractionForce(dt);
+}
+
+void prepare(physics::Vehicle &v, std::string const &options = {})
+{
+	powerUp(v, options);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	step(v, 1.0);
+	REQUIRE(v.EM10Switchgear().Status().bypass);
+	REQUIRE(v.DirectionForward());
 }
 } // namespace
 
@@ -69,6 +78,8 @@ TEST_CASE("EM10 - reject malformed NJH schedules and incompatible vehicle parame
 	}
 	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor ChopperInductance=-1")));
 	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor ChopperInductance=0.5x")));
+	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor FilterResistance=0")));
+	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor FilterCapacitance=nan")));
 	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor", 13)));
 	auto twoAxles{definition("DCControl=Thyristor")};
 	twoAxles.replace(twoAxles.find("BoBo"), 4, "Bo");
@@ -101,7 +112,7 @@ TEST_CASE("EM10 - NJH controls both PT currents and the wire sees their input")
 	CHECK(v.ShowCurrent(2) == doctest::Approx(290.0));
 	REQUIRE(v.DecMainCtrl(13));
 	CHECK(step(v) == 0.0);
-	CHECK_FALSE(v.lineContactors.IsClosed());
+	CHECK(v.lineContactors.IsClosed()); // SG hold independently of NJH
 	CHECK(v.CatenaryCurrent() == 0.0);
 }
 
@@ -112,7 +123,7 @@ TEST_CASE("EM10 - reverser, breaker, contactor and fuse cut traction")
 	v.SetMainCtrlPos(14);
 	REQUIRE(step(v, 3.0) > 0.0);
 	CHECK(v.ShowCurrent(1) == doctest::Approx(155.0));
-	SUBCASE("neutral") { v.DirActive = v.DirAbsolute = 0; }
+	SUBCASE("WG released") { REQUIRE(v.SetEM10GroupContactors(false)); }
 	SUBCASE("breaker") { v.lineBreaker.Open(); }
 	SUBCASE("forced open") { v.lineContactors.ForceOpen(true); }
 	SUBCASE("fuse") { v.FuseFlag = true; }
@@ -126,14 +137,15 @@ TEST_CASE("EM10 - reverser, breaker, contactor and fuse cut traction")
 	CHECK(step(v) == 0.0);
 	CHECK(v.ShowCurrent(1) == 0.0);
 	CHECK(v.CatenaryCurrent() == 0.0);
-	CHECK_FALSE(v.lineContactors.IsClosed());
+	CHECK(v.lineContactors.IsClosed() == (v.brakes.electrodynamic.on || v.protection.PressureSwitchTripped()));
 }
 
 TEST_CASE("EM10 - reverse traction falls off at high speed")
 {
 	physics::Vehicle v{0.0, "em10", "test", 1};
 	prepare(v);
-	v.DirActive = v.DirAbsolute = -1;
+	REQUIRE(v.DirectionBackward());
+	REQUIRE(v.DirectionBackward());
 	v.SetMainCtrlPos(14);
 	auto const start{step(v, 6.0)};
 	CHECK(start < 0.0);
@@ -212,6 +224,9 @@ TEST_CASE("EM10 - a complete vehicle starts from cold under 3 kV without a resis
 	REQUIRE(test::start_up(driver, track));
 	test::release_brakes(driver.cab);
 	test::drive(driver, track, 30.0);
+	REQUIRE(loco->DirectionBackward());
+	REQUIRE(loco->SetEM10GroupContactors(true));
+	REQUIRE(loco->DirectionForward());
 	REQUIRE(loco->IncMainCtrl(7));
 	test::drive(driver, track, 6.0);
 	CHECK(loco->Vel > 1.0);
@@ -221,5 +236,142 @@ TEST_CASE("EM10 - a complete vehicle starts from cold under 3 kV without a resis
 	REQUIRE(loco->DecMainCtrl(7));
 	loco.run(0.1, track);
 	CHECK(loco->ShowCurrent(1) == 0.0);
+	CHECK(loco->lineContactors.IsClosed());
+	REQUIRE(loco->SetEM10GroupContactors(false));
 	CHECK_FALSE(loco->lineContactors.IsClosed());
+}
+
+TEST_CASE("EM10 - PCF charges in neutral and SCF must close before either converter fires")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	powerUp(v, "FilterResistance=200 FilterCapacitance=0.005");
+	auto const &gear{v.EM10Switchgear().Status()};
+	REQUIRE(v.SetEM10GroupContactors(true));
+	CHECK(step(v, 0.5) == 0.0);
+	CHECK(gear.voltage == doctest::Approx(3000.0 * (1.0 - std::exp(-0.5))));
+	CHECK(v.CatenaryCurrent() == doctest::Approx(0.005 * gear.voltage / 0.5));
+	CHECK_FALSE(gear.bypass);
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.IncMainCtrl(1));
+	CHECK(step(v, 0.9) == 0.0);
+	CHECK_FALSE(gear.bypass);
+	CHECK(step(v, 0.1) == 0.0);
+	CHECK(gear.bypass);
+	CHECK(gear.voltage == doctest::Approx(3000.0));
+	CHECK(step(v) > 0.0);
+	v.lineBreaker.Open();
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(gear.bypass);
+	CHECK_FALSE(gear.armed);
+	CHECK(gear.voltage == 0.0);
+	v.lineBreaker.Close();
+	step(v, 2.0);
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+}
+
+TEST_CASE("EM10 - WG needs both controllers at zero and the supply can stay below PCF pickup")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	powerUp(v);
+	v.pantographCircuit.SetSupplyVoltage(2200.0);
+	v.SetMainCtrlPos(1);
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	v.SetMainCtrlPos(0);
+	REQUIRE(v.DirectionForward());
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	CHECK_FALSE(v.MainSwitchCheck());
+	REQUIRE(v.DirectionBackward());
+	REQUIRE(v.SetEM10GroupContactors(true));
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.IncMainCtrl(14));
+	CHECK(step(v, 10.0) == 0.0);
+	CHECK_FALSE(v.EM10Switchgear().Status().bypass);
+	CHECK(v.ShowCurrent(1) == 0.0);
+	CHECK_FALSE(v.DirectionForward());
+}
+
+TEST_CASE("EM10 - NK selects the physical motor pairs from either desk")
+{
+	for (int const desk : {1, -1})
+	{
+		for (int const direction : {1, -1})
+		{
+			physics::Vehicle v{0.0, "em10", "test", desk};
+			powerUp(v);
+			v.CabActive = desk;
+			REQUIRE(v.SetEM10GroupContactors(true));
+			step(v, 1.0);
+			for (int position = 1; position <= 4; ++position)
+			{
+				CAPTURE(desk);
+				CAPTURE(direction);
+				CAPTURE(position);
+				REQUIRE((direction > 0 ? v.DirectionForward() : v.DirectionBackward()));
+				CHECK(v.EM10Switchgear().Status().selector == direction * position);
+				CHECK(v.DirAbsolute == desk * direction);
+				REQUIRE(v.IncMainCtrl(7));
+				auto const force{step(v, 3.0)};
+				// NK programme, notes 11 and 15. No UPZ current order yet.
+				auto const single{position >= 3};
+				auto const first{(position == 4) == (desk == direction)};
+				auto const both{position == 1};
+				CHECK(v.ShowCurrent(1) == doctest::Approx(both || (single && first) ? 155.0 : 0.0));
+				CHECK(v.ShowCurrent(2) == doctest::Approx(both || (single && !first) ? 155.0 : 0.0));
+				CHECK((force * desk * direction > 0.0) == (position != 2));
+				REQUIRE(v.DecMainCtrl(7));
+				step(v);
+			}
+			CHECK_FALSE((direction > 0 ? v.DirectionForward() : v.DirectionBackward()));
+		}
+	}
+}
+
+TEST_CASE("EM10 - PBN checks speed and freewheeling current before changing direction")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v, "ChopperInductance=0.1");
+	v.SetSpeedForTest(2.0);
+	CHECK_FALSE(v.DirectionBackward());
+	REQUIRE(v.DirectionForward()); // P1.2 to PA without reversing
+	REQUIRE(v.DirectionBackward());
+	v.SetSpeedForTest(1.99);
+	REQUIRE(v.DirectionBackward());
+	REQUIRE(v.DirectionForward());
+	v.SetSpeedForTest(0.0);
+	REQUIRE(v.IncMainCtrl(1));
+	step(v, 1.0);
+	REQUIRE(v.DecMainCtrl(1));
+	step(v);
+	REQUIRE(v.ShowCurrent(1) > 0.0);
+	CHECK_FALSE(v.DirectionBackward());
+	for (int i = 0; i < 250; ++i)
+	{
+		step(v);
+	}
+	REQUIRE(v.DirectionBackward());
+	CHECK(v.DirActive == 0);
+}
+
+TEST_CASE("EM10 - snapshot restores the filter voltage, WG and NK together")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	powerUp(v);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	step(v, 0.2);
+	REQUIRE(v.DirectionBackward());
+	REQUIRE(v.DirectionBackward());
+	REQUIRE(v.DirectionBackward());
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	auto const initial{v.EM10Switchgear().Status().voltage};
+	step(v, 2.0);
+	REQUIRE(v.SetEM10GroupContactors(false));
+	REQUIRE(v.DirectionForward());
+	v.SnapshotLoad(saved);
+	auto const &gear{v.EM10Switchgear().Status()};
+	CHECK(gear.selector == -3);
+	CHECK(gear.armed);
+	CHECK_FALSE(gear.bypass);
+	CHECK(gear.voltage == doctest::Approx(initial));
 }

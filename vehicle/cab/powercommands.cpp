@@ -414,6 +414,14 @@ void TTrain::update_remote_linebreakers(double const Deltatime)
 
 void TTrain::OnCommand_motorconnectorsopen(TTrain *Train, command_data const &Command)
 {
+	if (Train->controlled->EM10Circuit())
+	{
+		if (Command.action == GLFW_PRESS)
+		{
+			Train->controlled->SetEM10GroupContactors(false);
+		}
+		return;
+	}
 
 	// GE#625: don't rely on presense of 3d model to determine presence of the switch
 	if (Train->ggStLinOffButton.SubModel == nullptr)
@@ -458,6 +466,14 @@ void TTrain::OnCommand_motorconnectorsopen(TTrain *Train, command_data const &Co
 
 void TTrain::OnCommand_motorconnectorsclose(TTrain *Train, command_data const &Command)
 {
+	if (Train->controlled->EM10Circuit())
+	{
+		if (Command.action == GLFW_PRESS)
+		{
+			Train->controlled->SetEM10GroupContactors(true);
+		}
+		return;
+	}
 
 	// GE#625: don't rely on presense of 3d model to determine presence of the switch
 	if (Train->ggStLinOffButton.SubModel == nullptr)

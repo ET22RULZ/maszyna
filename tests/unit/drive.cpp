@@ -144,6 +144,10 @@ void close_line_breaker(driven const &Driven) {
 			// up to the first position with fuel
 		}
 	}
+	if (controlling.EM10Circuit() && Driven.cab.DirActive == 1)
+	{
+		Driven.cab.DirectionBackward(); // PPG requires neutral for WS
+	}
 	Driven.cab.MainSwitch(true);
 }
 

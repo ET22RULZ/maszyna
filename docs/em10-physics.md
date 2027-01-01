@@ -20,24 +20,76 @@ powered axles, no `RList` or `MotorParamTable0`, and no secondary controller.
 A release without the thyristor drive cannot run this definition. Deploy
 the simulator change before any corresponding game data.
 
-Position zero opens the contactors. Positions 1 through 14 set a common current
-order in each group. The optional `NJHCurrents` on the same `Engine:` line
+NJH zero removes the current order while SG stays latched. Positions 1
+through 14 set the current order in each selected group. The optional
+`NJHCurrents` on the same `Engine:` line
 takes 14 strictly increasing values in amperes, separated by colons, with
 0 < I <= 310. Without it the loader logs a provisional linear schedule
 `310 * notch / 14`. This is a test assumption pending the NJH calibration.
 `ChopperInductance` on that line sets the total inductance of one group in H.
 It must be finite and non-negative.
 
-The supply at CF currently follows the traction voltage directly. Both
-converters require a direction, a live supply, a closed breaker, the existing
-motor contactor permissions and inactive ED braking. The regulator runs in
-neutral too, so the line current clears on cutoff. Ammeters 1 and 2 show
-the two armature currents. Ammeter 0 shows converter input current, before
-the vehicle adds auxiliaries. The vehicle uses the larger armature current
+## Starting and selecting groups
+
+1. Activate the desk and supply. Return NJH and NK to zero before closing WS.
+2. With the auxiliary equipment ready and both handles still at zero, press
+   `motorconnectorsclose` (WG). The group circuit holds after the button is
+   released. Use `motorconnectorsopen` to drop it.
+3. Move NK with `reverserincrease` or `reverserdecrease`. One step from zero
+   selects both groups in manual control. Set NJH after selecting NK.
+4. To change direction, return NJH to zero, let current decay in both
+   branches and slow below 2 km/h. PBN blocks passing into or out of neutral
+   until both conditions hold. Changing between manual and automatic in the
+   same direction at NJH zero is possible on the move.
+
+The cab key displays NK from +4 to -4. The table follows the NK contact
+programme and notes 11 and 15 on the supplied 405E diagram. PT1 feeds
+ST1 and ST2, PT2 feeds ST3 and ST4.
+
+| NK | Cab key | Desk A | Desk B |
+| --- | ---: | --- | --- |
+| P1 | 4 | PT1 | PT2 |
+| P2 | 3 | PT2 | PT1 |
+| PA | 2 | Both, automatic | Both, automatic |
+| P1.2 | 1 | Both, manual | Both, manual |
+| 0 | 0 | Neutral | Neutral |
+| T1.2 | -1 | Both, manual | Both, manual |
+| TA | -2 | Both, automatic | Both, automatic |
+| T2 | -3 | PT1 | PT2 |
+| T1 | -4 | PT2 | PT1 |
+
+PA and TA have no automatic current order yet, so the locomotive coasts.
+WG is modelled as a common holding circuit with the individual SG permissions
+selected by NK. Opening WS, losing supply or dropping the existing contactor
+interlock releases the latch. A new WG command is then required. The model
+uses the vehicle's configured fan interlock. Independent PN and OS faults
+and their reset circuits still need dedicated inputs.
+
+## Filter and traction release
+
+The 405E DTR, volume I, chapter III N, sections 2.2 and 3.5–3.8 describe
+the RF charging path and the PCF and SCF interlocks. CF charges in neutral
+as soon as WS supplies voltage. The model integrates the RC response
+exponentially. The PCF pickup is read as 2300 V on the scan. SCF then
+shorts RF and both converters may fire from the next physics step.
+The same threshold is used for dropout until a separate setting is known.
+The optional `Engine:` values `FilterResistance=100` (RF1 + RF2 in ohms)
+and `FilterCapacitance=0.005` (CF in farads) are provisional defaults.
+They give a 0.5 s time constant and pickup after about 0.73 s at 3000 V.
+The model counts the charge to line voltage in the step SCF closes,
+without modelling the LF transient. Loss of supply clears CF immediately.
+
+Both converters require a direction, a live supply, a closed breaker, SCF,
+the selected group, the existing motor contactor permissions and inactive ED
+braking. The regulator runs in neutral too, so the line current clears on
+cutoff. Ammeters 1 and 2 show
+the two armature currents. Ammeter 0 includes converter input and precharge current
+before the vehicle adds auxiliaries. The vehicle uses the larger armature current
 for `Im`. With Polach adhesion each axle has its own speed and force.
 The axle order from the front coupler is ST1, ST2, ST4, ST3.
 
-Snapshots store both groups under `em10pt`. Each has its ramped order,
+Snapshots store NK, filter voltage, SCF and WG under `em10sg` and both
+groups under `em10pt`. Each has its ramped order,
 current, duty and two motor torques. Field share and wheel force shares
 are reconstructed on load. The full movement test borrows 4E auxiliary
 equipment and brakes to check starting under 3 kV and returning to zero.
@@ -108,6 +160,5 @@ when refining the field law. Do not force transitions at fixed speeds.
 The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
-The input filter dynamics, group isolation by the direction selector,
-dedicated protections, slip control, rheostatic braking, blending, UPZ
-and multiple working remain separate steps.
+Filter discharge and LF dynamics, dedicated protections, slip control,
+rheostatic braking, blending, UPZ and multiple working remain separate steps.

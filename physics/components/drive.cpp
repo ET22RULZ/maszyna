@@ -310,6 +310,12 @@ public:
 class EM10Drive final : public LineFedDCDrive
 {
 public:
+	void UpdateEngineVoltage(physics::Vehicle &vehicle, double const dt) const override
+	{
+		// CF charges in neutral. Direction enters only at the wheels.
+		vehicle.EngineVoltage = vehicle.lineBreaker.IsClosed() ? vehicle.EnginePowerSourceVoltage() : 0.0;
+		vehicle.lineContactors.AdvanceSwitchTimer(dt);
+	}
 	void BeforeTractionForce(physics::Vehicle &vehicle, double const dt) const override
 	{
 		vehicle.EM10TractionForce(dt);

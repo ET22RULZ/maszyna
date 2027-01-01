@@ -976,6 +976,11 @@ void physics::Vehicle::MainSwitch_(bool const State)
 		else
 		{
 			lineBreaker.Open();
+			if (em10Circuit)
+			{
+				em10Switchgear.UpdateFilter(0.0, 0.0);
+				lineContactors.Open();
+			}
 			// potentially knock out the pumps if their switch doesn't force them on
 			WaterPump.is_active &= WaterPump.is_enabled;
 			FuelPump.is_active &= FuelPump.is_enabled;
@@ -1021,6 +1026,10 @@ power_coupling const *ConnectedPowerCoupling(TCoupling const &Coupler, CouplingS
 
 bool physics::Vehicle::MainSwitchCheck() const
 {
+	if (em10Circuit && (DirActive != 0 || em10Switchgear.Status().selector != 0 || MainCtrlPos() != 0))
+	{
+		return false;
+	}
 	using enum TEngineType;
 
 	// prevent the switch from working if there's no power

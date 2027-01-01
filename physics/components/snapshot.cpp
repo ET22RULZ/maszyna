@@ -722,6 +722,8 @@ struct physics::Vehicle::snapshot_members
 				numbers.insert(numbers.end(), {group.reference, group.current, group.duty, group.moment[0], group.moment[1]});
 			}
 			Entry.set_numbers("em10pt", numbers);
+			auto const &gear{V.em10Switchgear.Status()};
+			Entry.set_numbers("em10sg", std::array{static_cast<double>(gear.selector), gear.voltage, gear.bypass ? 1.0 : 0.0, gear.armed ? 1.0 : 0.0});
 		}
 		capture_selective(Entry, V);
 	}
@@ -845,8 +847,32 @@ struct physics::Vehicle::snapshot_members
 		if (V.em10Circuit && Entry.find("em10pt"))
 		{
 			restore_em10(V, Entry);
+			restore_em10_switchgear(V, Entry);
 		}
 		apply_selective(V, Entry);
+	}
+
+	static void restore_em10_switchgear(Vehicle &V, snap::record const &Entry)
+	{
+		auto const values{Entry.numbers("em10sg")};
+		if (values.size() == 4)
+		{
+			auto const selector{snap::whole_number(values[0], -4, 4)};
+			auto const bypass{snap::whole_number(values[2], 0, 1)};
+			auto const armed{snap::whole_number(values[3], 0, 1)};
+			if (selector && bypass && armed && ((*selector > 0) - (*selector < 0)) == V.DirActive &&
+			    V.em10Switchgear.Restore({*selector, values[1], *bypass != 0, *armed != 0}))
+			{
+				return;
+			}
+		}
+		if (Entry.find("em10sg"))
+		{
+			Entry.refuse("em10sg", "invalid NK position or filter and contactor state");
+		}
+		// Earlier snapshots lack the SG holding circuit. Require a fresh WG command.
+		V.em10Switchgear.Restore({V.DirActive});
+		V.lineContactors.Open();
 	}
 
 	static void restore_em10(Vehicle &V, snap::record const &Entry)

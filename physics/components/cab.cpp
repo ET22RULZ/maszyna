@@ -14,8 +14,31 @@ http://mozilla.org/MPL/2.0/.
 #include <cmath>
 
 
+bool physics::Vehicle::stepEM10Selector(int const step)
+{
+	if (CabActive == 0 || MainCtrlPos() != 0)
+	{
+		return false;
+	}
+	auto const &groups{em10Circuit->Branches()};
+	auto const current{groups[0].current > 0.0 || groups[1].current > 0.0};
+	if (!em10Switchgear.StepSelector(step, Vel, current))
+	{
+		return false;
+	}
+	auto const position{em10Switchgear.Status().selector};
+	DirActive = (position > 0) - (position < 0);
+	DirAbsolute = DirActive * CabActive;
+	SendCtrlToNext(VehicleCommand::direction, DirActive, CabActive);
+	return true;
+}
+
 bool physics::Vehicle::DirectionForward()
 {
+	if (em10Circuit)
+	{
+		return stepEM10Selector(1);
+	}
 	if (false == EIMDirectionChangeAllow())
 	{
 		return false;
@@ -141,7 +164,12 @@ bool physics::Vehicle::CabDeactivisation(bool const Enforce)
 			PermitDoors(VehicleSide::right, true, range_t::consist);
 			PermitDoors(VehicleSide::left, true, range_t::consist);
 		}
-		if (InactiveCabFlag & activation::neutraldirection)
+		if (em10Circuit)
+		{
+			em10Switchgear.Neutral();
+			SetEM10GroupContactors(false);
+		}
+		if (em10Circuit || (InactiveCabFlag & activation::neutraldirection))
 		{
 			DirActive = 0;
 			SendCtrlToNext(VehicleCommand::direction, 0, CabActive);
@@ -204,6 +232,10 @@ bool physics::Vehicle::PulleeModeSwitch(bool const State)
 // *************************************************************************************************
 bool physics::Vehicle::DirectionBackward(void)
 {
+	if (em10Circuit)
+	{
+		return stepEM10Selector(-1);
+	}
 	if (false == EIMDirectionChangeAllow())
 	{
 		return false;
