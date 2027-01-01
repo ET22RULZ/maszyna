@@ -231,3 +231,76 @@ TEST_CASE("EM10 - full field bench point and unpowered restart")
 	circuit.Update(in);
 	CHECK(group.current == doctest::Approx(310.0 / 600.0));
 }
+
+TEST_CASE("EM10 - CBL reduces only the spinning pair and resumes the NJH ramp after grip returns")
+{
+	Circuit circuit;
+	auto in{start()};
+	advance(circuit, in, 600);
+	auto const &first{circuit.Branches()[0]};
+	auto const &second{circuit.Branches()[1]};
+	in.spin = {0.25, 0.0};
+	circuit.Update(in);
+	CHECK_FALSE(first.slipping);
+	in.spin[0] = 0.26;
+	advance(circuit, in, 10);
+	CHECK(first.slipping);
+	CHECK(first.reference == doctest::Approx(248.0));
+	CHECK(first.current == doctest::Approx(248.0));
+	CHECK(second.current == doctest::Approx(310.0));
+	CHECK_FALSE(second.slipping);
+	in.spin[0] = 0.2;
+	advance(circuit, in, 10);
+	CHECK(first.slipping);
+	CHECK(first.current == doctest::Approx(186.0));
+	in.spin[0] = 0.125;
+	advance(circuit, in, 60);
+	CHECK_FALSE(first.slipping);
+	CHECK(first.current == doctest::Approx(217.0));
+	in.demand = 205.0;
+	circuit.Update(in);
+	CHECK(first.reference == 205.0);
+	CHECK(second.reference == 205.0);
+}
+
+TEST_CASE("EM10 - wheelspin reduction respects actual current, elapsed time and freewheeling")
+{
+	Circuit circuit;
+	auto in{start()};
+	in.omega.fill(180.0);
+	advance(circuit, in, 600);
+	auto const &first{circuit.Branches()[0]};
+	auto const actual{first.current};
+	REQUIRE(actual < first.reference);
+	REQUIRE(actual > 6.2);
+	in.spin[0] = 1.0;
+	circuit.Update(in);
+	CHECK(first.reference == doctest::Approx(actual - 6.2));
+
+	for (int const steps : {10, 25, 100})
+	{
+		Circuit c;
+		auto input{start()};
+		advance(c, input, 600);
+		input.dt = 0.25 / steps;
+		input.spin = {1., 1.};
+		advance(c, input, steps);
+		for (auto const &group : c.Branches())
+		{
+			CHECK(group.current == doctest::Approx(155.0));
+		}
+	}
+	Circuit reactor;
+	reactor.config.inductance = 1.0;
+	auto load{start()};
+	advance(reactor, load, 600);
+	load.spin[0] = 1.0;
+	advance(reactor, load, 51);
+	auto const &limited{reactor.Branches()[0]};
+	CHECK(limited.reference == 0.0);
+	CHECK(limited.current > 0.0);
+	CHECK(limited.LineCurrent() == 0.0);
+	load.enabled[0] = false;
+	reactor.Update(load);
+	CHECK_FALSE(limited.slipping);
+}

@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "physics/components/em10/tractioncircuit.h"
+#include "physics/components/wheelsetadhesion.h"
 
 #include <algorithm>
 #include <cmath>
@@ -226,7 +227,21 @@ void TractionCircuit::Update(Inputs const &in)
 	{
 		auto &group{groups[i]};
 		auto const active{in.enabled[i] && in.voltage > 0.0};
-		group.reference = active ? std::min(order, group.reference + rise) : 0.0;
+		// WSLA feeds CBL. The thresholds and run-down rate are provisional.
+		// Hysteresis keeps the regulator from switching on every small change of creep.
+		auto const threshold{WheelsetAdhesion::slipVelocity * (group.slipping ? 0.5 : 1.0)};
+		group.slipping = active && order > 0.0 && in.spin[i] > threshold;
+		if (group.slipping)
+		{
+			// Start at the current actually reached, even if the PT is voltage-limited.
+			constexpr double rundown{0.5}; // seconds from rated maximum to zero
+			auto const previous{std::min(group.reference, group.current)};
+			group.reference = std::clamp(previous - limit * in.dt / rundown, 0.0, order);
+		}
+		else
+		{
+			group.reference = active ? std::min(order, group.reference + rise) : 0.0;
+		}
 		std::array const speeds{std::abs(in.omega[2 * i]), std::abs(in.omega[2 * i + 1])};
 		Balance const balance{active ? in.voltage : 0.0, speeds[0] + speeds[1], group.current, rate};
 		balance.regulate(group);

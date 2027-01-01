@@ -164,14 +164,31 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	auto const ratio{2.0 * Transmision.Ratio / wheelDiameter};
 	em10::TractionCircuit::Inputs inputs{dt, gear.voltage, active ? circuit.config.notchCurrents[notch - 1] : 0.0,
 	                                      active ? selected : std::array<bool, 2>{}};
+	// Polach supplies four rim speeds. With the common wheel model both PTs
+	// see the same slip, including when all axles spin together.
+	auto const commonRim{nrotValue * std::numbers::pi * wheelDiameter};
+	double slide{};
 	for (std::size_t axle = 0; axle < motorAtAxle.size(); ++axle)
 	{
-		auto const rim{axle < slips.size() ? travelSpeed + slips[axle] : nrotValue * std::numbers::pi * wheelDiameter};
-		inputs.omega[motorAtAxle[axle]] = rim * ratio;
+		auto const motor{motorAtAxle[axle]};
+		auto const delta{axle < slips.size() ? slips[axle] : commonRim - travelSpeed};
+		auto const rim{axle < slips.size() ? travelSpeed + delta : commonRim};
+		inputs.omega[motor] = rim * ratio;
+		auto &spin{inputs.spin[motor / 2]};
+		spin = std::max(spin, delta * DirAbsolute);
+		slide = std::max(slide, std::abs(travelSpeed) - std::abs(rim));
 	}
 	circuit.Update(inputs);
 
 	auto const &groups{circuit.Branches()};
+	// PCB is a common request to the directional sand valves. A slide under
+	// braking can request sand too, independently of the motoring regulator.
+	auto const brakingSlide{supplied && (demand > 0.0 || brakes.cylinderPressure > 0.0) && slide > WheelsetAdhesion::slipVelocity};
+	auto const pcb{groups[0].slipping || groups[1].slipping || brakingSlide};
+	if (pcb || SandDoseAuto)
+	{
+		SandboxAuto(pcb && Sand > 0.0, range_t::local);
+	}
 	auto const motoring{std::max(groups[0].current, groups[1].current)};
 	auto const canBrake{supplied && motoring == 0.0 && !pulleeMode};
 	em10Brake.Update(Vel, demand, canBrake ? selected : std::array<bool, 2>{});

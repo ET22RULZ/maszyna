@@ -36,6 +36,7 @@ class TractionCircuit
 		double demand{}; // current ordered by NJH or UPZ [A]
 		std::array<bool, 2> enabled{}; // permission for each PT
 		std::array<double, 4> omega{}; // motor speeds in the direction of traction [rad/s], ST1..ST4
+		std::array<double, 2> spin{}; // fastest rim excess per pair in the direction of traction [m/s]
 	};
 
 	enum class Mode
@@ -61,6 +62,7 @@ class TractionCircuit
 		double duty{}; // mean voltage ratio
 		double fieldShare{}; // field current / armature current
 		std::array<double, 2> moment{}; // shaft torque of each motor [N m]
+		bool slipping{}; // CBL is reducing the current order for this PT
 
 		double LineCurrent() const { return duty * current; }
 		Pulse Switching() const;

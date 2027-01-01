@@ -167,13 +167,13 @@ TEST_CASE("EM10 - reverse traction falls off at high speed")
 	CHECK(v.ShowCurrent(1) < 310.0);
 }
 
-TEST_CASE("EM10 - a slipping third axle changes PT2 and ST4 independently of PT1")
+TEST_CASE("EM10 - third axle creep changes PT2 and ST4 independently of PT1")
 {
 	physics::Vehicle v{0.0, "em10", "test", 1};
 	prepare(v);
 	v.SetMainCtrlPos(14);
 	v.WheelsetsForTest().config.enabled = true;
-	v.WheelsetsForTest().RestoreSlips(std::array{0.0, 0.0, 3.0, 0.0});
+	v.WheelsetsForTest().RestoreSlips(std::array{0.0, 0.0, 0.2, 0.0});
 	step(v, 6.0);
 	auto const &groups{v.EM10Circuit()->Branches()};
 	CHECK(groups[1].duty > groups[0].duty);
@@ -591,4 +591,195 @@ TEST_CASE("EM10 - impossible ED snapshot currents and force are rejected togethe
 	CHECK(v.EM10Brake().armature == 0.0);
 	CHECK(v.EM10Brake().force == 0.0);
 	CHECK(step(v) < 0.0);
+}
+
+TEST_CASE("EM10 - WSLA maps every axle to its PT in either direction and ignores underspeed in traction")
+{
+	for (int const direction : {1, -1})
+	{
+		for (std::size_t axle = 0; axle < 4; ++axle)
+		{
+			CAPTURE(direction);
+			CAPTURE(axle);
+			physics::Vehicle v{0.0, "em10", "test", 1};
+			prepare(v);
+			if (direction < 0)
+			{
+				REQUIRE(v.DirectionBackward());
+				REQUIRE(v.DirectionBackward());
+			}
+			v.SetSpeedForTest(10.0 * direction);
+			REQUIRE(v.IncMainCtrl(14));
+			v.WheelsetsForTest().config.enabled = true;
+			step(v, 6.0);
+			std::array<double, 4> slips{};
+			slips[axle] = -0.5 * direction;
+			v.WheelsetsForTest().RestoreSlips(slips);
+			step(v);
+			auto const &groups{v.EM10Circuit()->Branches()};
+			CHECK_FALSE(groups[axle / 2].slipping);
+			slips[axle] *= -1.0;
+			v.WheelsetsForTest().RestoreSlips(slips);
+			step(v, 0.1);
+			CHECK(groups[axle / 2].slipping);
+			CHECK(groups[axle / 2].current == doctest::Approx(248.0));
+			CHECK(groups[1 - axle / 2].current == doctest::Approx(310.0));
+			CHECK_FALSE(groups[1 - axle / 2].slipping);
+			CHECK(v.MainCtrlPos() == 14);
+			CHECK(v.lineContactors.IsClosed());
+		}
+	}
+}
+
+TEST_CASE("EM10 - PCB releases on recovery without cancelling the driver's sanding")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.Sand = 1.0;
+	REQUIRE(v.IncMainCtrl(14));
+	step(v, 6.0);
+	v.WheelsetsForTest().config.enabled = true;
+	v.WheelsetsForTest().RestoreSlips(std::array{0., 0.6, 0., 0.6});
+	step(v);
+	CHECK(v.SandDoseAuto);
+	CHECK(v.SandDose());
+	REQUIRE(v.SandboxManual(true));
+	v.WheelsetsForTest().Reset();
+	step(v);
+	CHECK_FALSE(v.SandDoseAuto);
+	CHECK(v.SandDose());
+	REQUIRE(v.SandboxManual(false));
+	CHECK_FALSE(v.SandDose());
+	v.WheelsetsForTest().RestoreSlips(std::array{0., 0.6, 0., 0.6});
+	REQUIRE(v.SandboxAutoAllow(false));
+	step(v);
+	CHECK_FALSE(v.SandDose());
+	CHECK(v.EM10Circuit()->Branches()[0].slipping);
+	REQUIRE(v.SandboxAutoAllow(true));
+	step(v);
+	CHECK(v.SandDose());
+	v.lineBreaker.Open();
+	step(v);
+	CHECK_FALSE(v.SandDose());
+	CHECK_FALSE(v.EM10Circuit()->Branches()[0].slipping);
+}
+
+TEST_CASE("EM10 - a slide under ED asks for sand and leaves SH closed")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.Sand = 1.0;
+	v.SetSpeedForTest(-20.0);
+	REQUIRE(v.DynamicBrakeLevelSet(1.0));
+	v.WheelsetsForTest().config.enabled = true;
+	v.WheelsetsForTest().RestoreSlips(std::array{0., 0., 0.5, 0.});
+	CHECK(step(v) > 0.0);
+	CHECK(v.EM10Brake().sh[1]);
+	CHECK(v.SandDose());
+	CHECK_FALSE(v.EM10Circuit()->Branches()[1].slipping);
+	v.WheelsetsForTest().Reset();
+	step(v);
+	CHECK_FALSE(v.SandDose());
+}
+
+TEST_CASE("EM10 - a snapshot retains the active PT in the CBL hysteresis band")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.IncMainCtrl(14));
+	step(v, 6.0);
+	v.WheelsetsForTest().config.enabled = true;
+	v.WheelsetsForTest().RestoreSlips(std::array{0., 0., 0.4, 0.});
+	step(v);
+	v.WheelsetsForTest().RestoreSlips(std::array{0.2, 0., 0.2, 0.});
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	step(v);
+	auto const expected{v.ShowCurrent(2)};
+	v.WheelsetsForTest().Reset();
+	step(v);
+	v.SnapshotLoad(saved);
+	step(v);
+	CHECK(v.ShowCurrent(2) == doctest::Approx(expected));
+	CHECK(v.ShowCurrent(1) == doctest::Approx(310.0));
+	CHECK(v.EM10Circuit()->Branches()[1].slipping);
+	saved.set_numbers("em10slip", std::array{1.0, 0.5});
+	v.SnapshotLoad(saved);
+	CHECK_FALSE(v.EM10Circuit()->Branches()[0].slipping);
+	CHECK_FALSE(v.EM10Circuit()->Branches()[1].slipping);
+}
+
+TEST_CASE("EM10 - a slippery section brings in CBL and dry rail restores the requested current")
+{
+	for (bool const polach : {true, false})
+	{
+		for (bool const automatic : {true, false})
+		{
+			CAPTURE(polach);
+			CAPTURE(automatic);
+			auto fixture{em10Fixture()};
+			if (polach)
+			{
+				fixture.set("Wheels", "AdhesionModel", "Polach");
+			}
+			fixture.set("Param", "AutoSand", automatic ? "Yes" : "No");
+			test::vehicle loco{fixture, 0.0, "test", 1};
+			auto const driver{test::driving(loco)};
+			test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "dry"};
+			test::track const wet{.friction = 0.02, .voltage = test::catenary_3kv, .name = "wet"};
+			REQUIRE(test::start_up(driver, dry));
+			test::release_brakes(driver.cab);
+			test::drive(driver, dry, 30.0);
+			REQUIRE(loco->DirectionBackward());
+			REQUIRE(loco->SetEM10GroupContactors(true));
+			REQUIRE(loco->DirectionForward());
+			REQUIRE(loco->IncMainCtrl(7));
+			test::drive(driver, dry, 5.0);
+			REQUIRE(loco->Vel > 1.0);
+			auto const &groups{loco->EM10Circuit()->Branches()};
+			REQUIRE(groups[0].reference == doctest::Approx(155.0));
+			bool reduced{};
+			bool sanded{};
+			for (int i = 0; i < 300; ++i)
+			{
+				loco.step(wet);
+				reduced |= groups[0].slipping && groups[0].reference < 155.0;
+				sanded |= loco->SandDose();
+			}
+			CHECK(reduced);
+			CHECK(sanded == automatic);
+			test::drive(driver, dry, 5.0);
+			CHECK_FALSE(loco->SandDose());
+			CHECK_FALSE(groups[0].slipping);
+			CHECK_FALSE(groups[1].slipping);
+			CHECK(groups[0].reference == doctest::Approx(155.0));
+			CHECK(groups[1].reference == doctest::Approx(155.0));
+			CHECK(loco->MainCtrlPos() == 7);
+		}
+	}
+}
+
+TEST_CASE("EM10 - only a powered pair requests wheelspin control even with empty sand boxes")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.DirectionForward()); // P2 only
+	REQUIRE(v.IncMainCtrl(14));
+	step(v, 6.0);
+	auto const &groups{v.EM10Circuit()->Branches()};
+	v.WheelsetsForTest().config.enabled = true;
+	v.WheelsetsForTest().RestoreSlips(std::array{1., 0., 0., 0.});
+	step(v);
+	CHECK_FALSE(groups[0].slipping);
+	CHECK(groups[1].current == doctest::Approx(310.0));
+	v.WheelsetsForTest().RestoreSlips(std::array{1., 0., 1., 0.});
+	step(v);
+	CHECK(groups[1].slipping);
+	CHECK(groups[1].current < 310.0);
+	CHECK_FALSE(v.SandDose());
+	REQUIRE(v.DecMainCtrl(14));
+	step(v);
+	CHECK_FALSE(groups[1].slipping);
+	CHECK(groups[1].reference == 0.0);
 }

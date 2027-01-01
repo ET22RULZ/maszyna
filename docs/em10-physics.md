@@ -8,7 +8,7 @@ The following fragment illustrates the keys to merge into a test vehicle.
 It omits brakes, auxiliaries, protection settings and cab data.
 
 ```text
-Wheels: D=1.1 Axle=BoBo
+Wheels: D=1.1 Axle=BoBo AdhesionModel=Polach
 Power: EnginePower=CurrentCollector
 Engine: EngineType=ElectricSeriesMotor DCControl=Thyristor Volt=3000 Trans=16:71
 Cntrl. MCPN=14 SCPN=0 EIMCtrlType=0
@@ -94,6 +94,42 @@ current, duty and two motor torques. Field share and wheel force shares
 are reconstructed on load. The full movement test borrows 4E auxiliary
 equipment and brakes to check starting under 3 kV and returning to zero.
 It is not a performance measurement of a complete EM10.
+
+## Wheelspin control and sanding
+
+The 405E DTR, volume I, III N (description of CBL and the sanding valves,
+PDF pages 22–23 and 34) describes speed signals from WSLA and the PCB relay
+that energises the sand valve when CBL detects slip. The scan does not give
+the intervention thresholds or the converter current law. Independent
+current reduction by bogie and the following settings are model assumptions.
+
+Use `AdhesionModel=Polach` on the `Wheels:` line for four independent wheel
+speeds. The model uses the simulated speed of the locomotive as a reference.
+Each PT sees the larger positive rim speed excess of its two axles in the
+commanded direction. PT1 watches axles 1–2 and PT2 watches 3–4, counted
+from the front coupler, whichever desk is active. The common wheel model
+supplies one speed to both regulators. In either model all driven axles
+can spin together.
+
+* Above 0.25 m/s of excess speed (the simulator's wheel slip threshold),
+  reduce the affected current order at 620 A/s. Begin at the lesser of the
+  previous order and actual armature current. The electrical balance still
+  determines the current, including decay through the freewheel path.
+* At or below 0.125 m/s, resume the normal six-second ramp towards the
+  current NJH setting. A lower command takes effect immediately. Removing
+  traction resets the intervention. SG stays closed during wheelspin.
+* The two intervention flags are stored under `em10slip` so a saved game
+  resumes correctly between the two thresholds. Older saves start with
+  both flags clear.
+
+Either intervention requests local automatic sanding. A rim running more
+than 0.25 m/s slower than the vehicle during braking also requests sand
+with the drive supplied. This leaves ED current control and the pneumatic
+anti-slide valve unchanged. The simulation uses the existing sand system.
+Set a positive `SandCap` in `Param.` for a usable supply. `AutoSand=No`
+or disabling automatic sanding leaves current reduction active. The
+driver's manual request survives release of PCB. The other locomotive's
+sand valves in multiple working are outside this model.
 
 ## Rheostatic braking and air
 
@@ -217,5 +253,5 @@ when refining the field law. Do not force transitions at fixed speeds.
 The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
-Filter discharge and LF dynamics, dedicated protections, slip control,
+Filter discharge and LF dynamics, dedicated protections, ED slide current regulation,
 excitation losses, PHED calibration, UPZ and multiple working remain separate steps.

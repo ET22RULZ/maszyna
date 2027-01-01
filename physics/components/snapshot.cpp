@@ -722,6 +722,8 @@ struct physics::Vehicle::snapshot_members
 				numbers.insert(numbers.end(), {group.reference, group.current, group.duty, group.moment[0], group.moment[1]});
 			}
 			Entry.set_numbers("em10pt", numbers);
+			auto const &pairs{V.em10Circuit->Branches()};
+			Entry.set_numbers("em10slip", std::array{pairs[0].slipping ? 1.0 : 0.0, pairs[1].slipping ? 1.0 : 0.0});
 			auto const &ed{V.em10Brake};
 			Entry.set_numbers("em10ed", std::array{ed.sh[0] ? 1.0 : 0.0, ed.sh[1] ? 1.0 : 0.0, ed.parallel ? 1.0 : 0.0,
 			                                     ed.armature, ed.field, ed.force, ed.supplement});
@@ -913,6 +915,19 @@ struct physics::Vehicle::snapshot_members
 			auto const offset{perGroup * i};
 			groups[i] = {.reference = numbers[offset], .current = numbers[offset + 1], .duty = numbers[offset + 2],
 			             .moment = {numbers[offset + 3], numbers[offset + 4]}};
+		}
+		if (Entry.find("em10slip"))
+		{
+			auto const slip{Entry.numbers("em10slip")};
+			if (slip.size() == groups.size() && snap::whole_number(slip[0], 0, 1) && snap::whole_number(slip[1], 0, 1))
+			{
+				groups[0].slipping = slip[0] != 0.0;
+				groups[1].slipping = slip[1] != 0.0;
+			}
+			else
+			{
+				Entry.refuse("em10slip", "expected two CBL slip flags");
+			}
 		}
 		if (!V.em10Circuit->Restore(groups))
 		{
