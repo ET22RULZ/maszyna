@@ -53,6 +53,16 @@ void prepare(physics::Vehicle &v, std::string const &options = {})
 	REQUIRE(v.EM10Switchgear().Status().bypass);
 	REQUIRE(v.DirectionForward());
 }
+
+test::definition em10Fixture()
+{
+	// Borrow the 4E auxiliary equipment and brakes solely to exercise the full movement loop.
+	auto fixture{test::definition::fiz("4e_v1/4e")};
+	fixture.remove("RList").remove("MotorParamTable0").remove("Circuit");
+	fixture.set("Engine", "DCControl", "Thyristor").set("Engine", "Trans", "16:71").set("Engine", "Volt", 3000);
+	fixture.set("Wheels", "D", 1.1).set("Cntrl", "MCPN", 14).set("Cntrl", "SCPN", 0);
+	return fixture;
+}
 } // namespace
 
 TEST_CASE("EM10 - only an explicit thyristor definition selects the circuit")
@@ -134,10 +144,11 @@ TEST_CASE("EM10 - reverser, breaker, contactor and fuse cut traction")
 		v.brakePipe.SetPressure(0.0);
 	}
 	SUBCASE("lost supply") { v.pantographCircuit.SetSupplyVoltage(0.0); }
+	auto const brakingAtEntry{v.brakes.electrodynamic.on};
 	CHECK(step(v) == 0.0);
 	CHECK(v.ShowCurrent(1) == 0.0);
 	CHECK(v.CatenaryCurrent() == 0.0);
-	CHECK(v.lineContactors.IsClosed() == (v.brakes.electrodynamic.on || v.protection.PressureSwitchTripped()));
+	CHECK(v.lineContactors.IsClosed() == (brakingAtEntry || v.protection.PressureSwitchTripped()));
 }
 
 TEST_CASE("EM10 - reverse traction falls off at high speed")
@@ -213,11 +224,7 @@ TEST_CASE("EM10 - an invalid second group cannot partially overwrite a circuit")
 
 TEST_CASE("EM10 - a complete vehicle starts from cold under 3 kV without a resistor list")
 {
-	// Borrow the 4E auxiliary equipment and brakes solely to exercise the full movement loop.
-	auto fixture{test::definition::fiz("4e_v1/4e")};
-	fixture.remove("RList").remove("MotorParamTable0").remove("Circuit");
-	fixture.set("Engine", "DCControl", "Thyristor").set("Engine", "Trans", "16:71").set("Engine", "Volt", 3000);
-	fixture.set("Wheels", "D", 1.1).set("Cntrl", "MCPN", 14).set("Cntrl", "SCPN", 0);
+	auto fixture{em10Fixture()};
 	test::vehicle loco{fixture, 0.0, "test", 1};
 	auto const driver{test::driving(loco)};
 	test::track const track{.friction = 0.25, .voltage = test::catenary_3kv, .name = "EM10"};
@@ -374,4 +381,214 @@ TEST_CASE("EM10 - snapshot restores the filter voltage, WG and NK together")
 	CHECK(gear.armed);
 	CHECK_FALSE(gear.bypass);
 	CHECK(gear.voltage == doctest::Approx(initial));
+}
+
+TEST_CASE("EM10 - NJH has a brake preparation stop and five discrete orders")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.SetSpeedForTest(15.0);
+	REQUIRE(v.IncMainCtrl(1));
+	CHECK_FALSE(v.IncDynamicBrakeLevel(1));
+	REQUIRE(v.DecMainCtrl(1));
+	REQUIRE(v.IncDynamicBrakeLevel(1)); // 0H
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.IncMainCtrl(1));
+	CHECK_FALSE(v.DirectionForward());
+	double previous{};
+	for (int i = 1; i <= 5; ++i)
+	{
+		REQUIRE(v.IncDynamicBrakeLevel(1));
+		auto const force{-step(v)};
+		CHECK(force > previous);
+		previous = force;
+	}
+	CHECK_FALSE(v.IncDynamicBrakeLevel(1));
+	CHECK(previous == doctest::Approx(155000.0));
+	CHECK(v.EM10Brake().supplement == 0.0);
+	REQUIRE(v.DecDynamicBrakeLevel(6));
+	CHECK(v.DynamicBrakeRatio() == 0.0);
+	CHECK(step(v) == 0.0);
+	CHECK(v.EM10Brake().sh[0]); // PPUL still held until zero current
+	CHECK(v.ShowCurrent(1) == 0.0);
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.EM10Brake().sh[0]);
+	REQUIRE(v.IncMainCtrl(1));
+	CHECK(step(v, 1.0) > 0.0);
+}
+
+TEST_CASE("EM10 - SH and SHR follow the DTR speed and current limits")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.DynamicBrakeLevelSet(1.0));
+	auto const &ed{v.EM10Brake()};
+	v.SetSpeedForTest(80.0);
+	CHECK(step(v) == doctest::Approx(-15000.0));
+	CHECK(ed.sh[0]);
+	CHECK(ed.sh[1]);
+	CHECK_FALSE(ed.parallel);
+	CHECK(v.ShowCurrent(1) == -100.0);
+	CHECK(v.ShowCurrent(2) == -100.0);
+	CHECK(v.CatenaryCurrent() == 0.0);
+	CHECK(v.brakes.electrodynamic.on);
+	CHECK(v.ResistorsFlag);
+	v.SetSpeedForTest(50.0);
+	CHECK(step(v) == doctest::Approx(-24000.0));
+	CHECK_FALSE(ed.parallel);
+	CHECK(ed.field == 44.0);
+	CHECK(v.brakes.electrodynamic.resistance == 16.0);
+	v.SetSpeedForTest(49.99);
+	CHECK(step(v) < -60000.0);
+	CHECK(ed.parallel);
+	CHECK(v.brakes.electrodynamic.resistance == 5.5);
+	CHECK(v.Im == -250.0);
+	v.SetSpeedForTest(21.0);
+	step(v);
+	CHECK(ed.armature == 250.0);
+	CHECK(ed.field == 100.0);
+	v.SetSpeedForTest(12.0);
+	step(v);
+	CHECK(ed.armature + ed.field == doctest::Approx(350.0));
+	REQUIRE(v.DynamicBrakeLevelSet(2.0 / 6.0));
+	v.SetSpeedForTest(33.0);
+	step(v);
+	CHECK(ed.armature == 160.0);
+	CHECK(ed.field == 40.0);
+	v.SetSpeedForTest(8.0);
+	CHECK(step(v) == doctest::Approx(-58000.0));
+	CHECK(ed.armature + ed.field == doctest::Approx(200.0));
+	v.SetSpeedForTest(-2.0);
+	CHECK(v.DynamicBrakeAvailable());
+	CHECK(step(v) > 0.0); // opposing rollback, independently of NK
+	CHECK(ed.supplement > 0.0);
+	v.SetSpeedForTest(-1.99);
+	CHECK_FALSE(v.DynamicBrakeAvailable());
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.brakes.electrodynamic.on);
+	CHECK(ed.supplement == doctest::Approx(58.0 / 155.0));
+}
+
+TEST_CASE("EM10 - a single group brakes only its own axles and resumes after a snapshot")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.DirectionForward()); // P2
+	v.SetSpeedForTest(-15.0);
+	REQUIRE(v.DynamicBrakeLevelSet(1.0));
+	CHECK(step(v) == doctest::Approx(77500.0));
+	CHECK(v.ShowCurrent(1) == 0.0);
+	auto const current{v.ShowCurrent(2)};
+	CHECK(current < 0.0);
+	CHECK(v.EM10Brake().supplement == doctest::Approx(0.5));
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	REQUIRE(v.DynamicBrakeLevelSet(0.0));
+	step(v);
+	step(v);
+	v.SnapshotLoad(saved);
+	CHECK(v.ShowCurrent(2) == doctest::Approx(current));
+	CHECK(step(v) == doctest::Approx(77500.0));
+	v.lineBreaker.Open();
+	CHECK(step(v) == 0.0);
+	CHECK(v.EM10Brake().supplement == 1.0);
+	CHECK(v.ShowCurrent(2) == 0.0);
+	CHECK(v.CatenaryCurrent() == 0.0);
+}
+
+TEST_CASE("EM10 - SH waits for the last motoring current to die away")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v, "ChopperInductance=0.5");
+	v.SetSpeedForTest(10.0);
+	REQUIRE(v.IncMainCtrl(7));
+	REQUIRE(step(v, 3.0) > 0.0);
+	REQUIRE(v.DecMainCtrl(7));
+	REQUIRE(v.DynamicBrakeLevelSet(1.0));
+	step(v);
+	CHECK(v.ShowCurrent(1) > 0.0);
+	CHECK_FALSE(v.EM10Brake().sh[0]);
+	for (int i = 0; i < 250 && !v.EM10Brake().sh[0]; ++i)
+	{
+		step(v);
+	}
+	CHECK(v.EM10Brake().sh[0]);
+	CHECK(v.ShowCurrent(1) < 0.0);
+	CHECK(v.EM10Circuit()->Branches()[0].current == 0.0);
+}
+
+TEST_CASE("EM10 - NJH and the train valve each bring in ED and hand back to air at a stop")
+{
+	auto fixture{em10Fixture()};
+	fixture.set("Brake", "BrakeValve", "EStED");
+	test::vehicle loco{fixture, 0.0, "test", 1};
+	auto const driver{test::driving(loco)};
+	test::track const track{.friction = 0.3, .voltage = test::catenary_3kv, .name = "EM10"};
+	REQUIRE(test::start_up(driver, track));
+	test::release_brakes(driver.cab);
+	test::drive(driver, track, 30.0);
+	REQUIRE(loco->DirectionBackward());
+	REQUIRE(loco->SetEM10GroupContactors(true));
+	REQUIRE(loco->DirectionForward());
+	loco->SetSpeedForTest(40.0);
+	SUBCASE("NJH leaves the brake pipe charged")
+	{
+		REQUIRE(loco->DynamicBrakeLevelSet(1.0));
+		test::drive(driver, track, 1.0);
+		CHECK(loco->EM10Brake().supplement > 0.0);
+		CHECK(loco->brakePipe.Pressure() > 4.8);
+	}
+	SUBCASE("train valve with NJH at zero")
+	{
+		loco->BrakeLevelSet(loco->brakes.driverValve->GetPos(bh_MB) + 1.0);
+		test::drive(driver, track, 5.0);
+		CHECK(loco->brakes.distributor->GetEDBCP() > 0.25);
+		CHECK(loco->EM10Brake().supplement == 0.0);
+	}
+	CHECK(loco->Vel < 40.0);
+	CHECK(loco->brakes.electrodynamic.on);
+	CHECK(loco->ShowCurrent(1) < 0.0);
+	test::drive(driver, track, 45.0);
+	CHECK(loco->Vel == doctest::Approx(0.0));
+	CHECK_FALSE(loco->brakes.electrodynamic.on);
+	CHECK(loco->brakes.cylinderPressure > 0.25);
+}
+
+TEST_CASE("EM10 - 0H inhibits WS and WG, repeated steps reach both physical stops")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	powerUp(v);
+	REQUIRE(v.IncDynamicBrakeLevel(1));
+	CHECK_FALSE(v.MainSwitchCheck());
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	for (int i = 0; i < 5; ++i)
+	{
+		REQUIRE(v.IncDynamicBrakeLevel(1));
+	}
+	CHECK(v.DynamicBrakeRatio() == 1.0);
+	for (int i = 0; i < 6; ++i)
+	{
+		REQUIRE(v.DecDynamicBrakeLevel(1));
+	}
+	CHECK(v.DynamicBrakeRatio() == 0.0);
+	CHECK_FALSE(v.DecDynamicBrakeLevel(1));
+	REQUIRE(v.SetEM10GroupContactors(true));
+}
+
+TEST_CASE("EM10 - impossible ED snapshot currents and force are rejected together")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.SetSpeedForTest(20.0);
+	REQUIRE(v.DynamicBrakeLevelSet(1.0));
+	REQUIRE(step(v) < 0.0);
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	saved.set_numbers("em10ed", std::array{1., 0., 1., 251., 100., 155000., 0.5});
+	v.SnapshotLoad(saved);
+	CHECK_FALSE(v.EM10Brake().sh[0]);
+	CHECK(v.EM10Brake().armature == 0.0);
+	CHECK(v.EM10Brake().force == 0.0);
+	CHECK(step(v) < 0.0);
 }

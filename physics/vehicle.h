@@ -48,6 +48,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/dieselelectricmaincircuit.h"
 #include "physics/components/em10/tractioncircuit.h"
 #include "physics/components/em10/switchgear.h"
+#include "physics/components/em10/rheostaticbrake.h"
 #include "physics/components/shuntresistancerelay.h"
 #include "physics/components/dieselcooling.h"
 #include "physics/components/supplysystem.h"
@@ -1420,6 +1421,7 @@ class Vehicle
 	// split it (world/switchfork.h). Why goes to the log after "Bad driving: <name> derailed "
 	void derail_at_switch(int Side, derailment::reason Reason, std::string const &Why);
 	em10::Switchgear const &EM10Switchgear() const { return em10Switchgear; }
+	em10::RheostaticBrake const &EM10Brake() const { return em10Brake; }
 	bool SetEM10GroupContactors(bool close);
 	bool DirectionForward();
 	bool DirectionBackward(void); /*! kierunek ruchu*/
@@ -2285,6 +2287,7 @@ class Vehicle
 	MotorDisconnector motorDisconnector; // running on part of the motors, PoweredAxlesEmergency
 	DieselGovernor dieselGovernor; // the engine's governor of DieselTorqueModel=Yes
 	em10::Switchgear em10Switchgear;
+	em10::RheostaticBrake em10Brake;
 	std::optional<em10::TractionCircuit> em10Circuit;
 	DieselElectricCircuitSlot dieselMainCircuit; // the main circuit of a diesel-electric by its own parts, if it has one
 	std::array<double, DieselElectricMainCircuit::maxMotors> wheelsetForceShares{}; // of the tractive force, by the motors of the main circuit

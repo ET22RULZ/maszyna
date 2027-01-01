@@ -16,12 +16,12 @@ http://mozilla.org/MPL/2.0/.
 
 bool physics::Vehicle::stepEM10Selector(int const step)
 {
-	if (CabActive == 0 || MainCtrlPos() != 0)
+	if (CabActive == 0 || MainCtrlPos() != 0 || DynamicBrakeRatio() > 0.0)
 	{
 		return false;
 	}
 	auto const &groups{em10Circuit->Branches()};
-	auto const current{groups[0].current > 0.0 || groups[1].current > 0.0};
+	auto const current{groups[0].current > 0.0 || groups[1].current > 0.0 || em10Brake.armature > 0.0};
 	if (!em10Switchgear.StepSelector(step, Vel, current))
 	{
 		return false;
@@ -167,6 +167,7 @@ bool physics::Vehicle::CabDeactivisation(bool const Enforce)
 		if (em10Circuit)
 		{
 			em10Switchgear.Neutral();
+			DynamicBrakeLevelSet(0.0);
 			SetEM10GroupContactors(false);
 		}
 		if (em10Circuit || (InactiveCabFlag & activation::neutraldirection))

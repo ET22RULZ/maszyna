@@ -753,6 +753,10 @@ void physics::Vehicle::UpdateLocalBrakeValve(double dt)
 	if (EngineType != TEngineType::ElectricInductionMotor)
 	{
 		double lbpa = brakes.config.independentTraxx ? eim_localbrake : brakes.IndependentPosition();
+		if (em10Circuit)
+		{
+			lbpa = std::max(lbpa, em10Brake.supplement);
+		}
 		if (EIMCtrlType > 0 && uniCtrlIntegratedLocalBrakeCtrl)
 		{
 			lbpa = std::max(0.0, -eimicReal);

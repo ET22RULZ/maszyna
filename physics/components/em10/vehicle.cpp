@@ -103,6 +103,9 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 		ErrorLog("FilterCapacitance must be positive in farads");
 		return false;
 	}
+	// The negative side of jointctrl operates the NJH cam. Leave the separate air brake independent.
+	brakes.electrodynamic.splitFromPneumatic = true;
+	brakes.electrodynamic.controllerPositions = em10::RheostaticBrake::positions;
 	em10Circuit.emplace().config = config;
 	return true;
 }
@@ -114,7 +117,7 @@ bool physics::Vehicle::SetEM10GroupContactors(bool const close)
 		return false;
 	}
 	// WG closes at NK and NJH zero, before a direction has been set.
-	auto const permitted{CabActive != 0 && DirActive == 0 && MainCtrlPos() == 0 && lineBreaker.IsClosed() &&
+	auto const permitted{CabActive != 0 && DirActive == 0 && MainCtrlPos() == 0 && DynamicBrakeRatio() == 0.0 && lineBreaker.IsClosed() &&
 	                     !FuseFlag && !equipmentFaults.HasAll(EquipmentFault::control) && !lineContactors.IsForcedOpen() && LineContactorsInterlockReleased()};
 	if (!em10Switchgear.SetGroups(close, permitted))
 	{
@@ -143,16 +146,24 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 		SetEM10GroupContactors(false);
 	}
 	auto const notch{std::clamp(MainCtrlPowerPos(), 0, em10::TractionCircuit::notchCount)};
-	// Until UPZ supplies the automatic order, PA and TA allow coasting only.
-	auto const active{MotorConnectorsCheck() && DirAbsolute != 0 && gear.selector * DirActive > 0 &&
-	                  ready && gear.bypass && gear.armed && notch > 0 && !brakes.electrodynamic.on && !em10Switchgear.Automatic()};
+	auto const local{em10::RheostaticBrake::LocalDemand(DynamicBrakeRatio())};
+	// EStED exposes its pilot pressure independently of the ED share it releases.
+	auto const maximum{brakes.config.maxCylinderPressure[3]};
+	auto const blend{brakes.config.distributorType == TBrakeValve::EStED && brakes.distributor && maximum > 0.0};
+	auto const pilot{blend ? brakes.distributor->GetEDBCP() : 0.0};
+	auto const train{pilot > 0.05 ? std::min(pilot / maximum, 1.0) : 0.0};
+	auto const demand{std::max(local, train)};
+	auto const supplied{DirAbsolute != 0 && gear.selector * DirActive > 0 && ready && gear.bypass && gear.armed};
+	auto const selected{em10Switchgear.Groups(CabActive)};
+	// The pressure switch inhibits motoring. ED must remain available while air supplements it.
+	auto const active{MotorConnectorsCheck() && supplied && notch > 0 && DynamicBrakeRatio() == 0.0 && demand == 0.0 &&
+	                  !brakes.electrodynamic.on && !em10Brake.sh[0] && !em10Brake.sh[1] && !em10Switchgear.Automatic()};
 	MainCtrlActualPos = active ? notch : 0;
-	ResistorsFlag = false;
 
 	auto const slips{wheelsetAdhesion.config.enabled ? wheelsetAdhesion.SlipVelocities() : std::span<double const>{}};
 	auto const ratio{2.0 * Transmision.Ratio / wheelDiameter};
 	em10::TractionCircuit::Inputs inputs{dt, gear.voltage, active ? circuit.config.notchCurrents[notch - 1] : 0.0,
-	                                      active ? em10Switchgear.Groups(CabActive) : std::array<bool, 2>{}};
+	                                      active ? selected : std::array<bool, 2>{}};
 	for (std::size_t axle = 0; axle < motorAtAxle.size(); ++axle)
 	{
 		auto const rim{axle < slips.size() ? travelSpeed + slips[axle] : nrotValue * std::numbers::pi * wheelDiameter};
@@ -161,12 +172,28 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	circuit.Update(inputs);
 
 	auto const &groups{circuit.Branches()};
-	Im = std::max(groups[0].current, groups[1].current);
+	auto const motoring{std::max(groups[0].current, groups[1].current)};
+	auto const canBrake{supplied && motoring == 0.0 && !pulleeMode};
+	em10Brake.Update(Vel, demand, canBrake ? selected : std::array<bool, 2>{});
+	auto const delivered{em10Brake.force / em10::RheostaticBrake::maximumForce};
+	em10Brake.supplement = std::max(0.0, local - delivered);
+	if (blend)
+	{
+		brakes.distributor->SetED(train > 0.0 ? std::min(1.0, delivered / train) : 0.0);
+	}
+	brakes.electrodynamic.on = em10Brake.force > 0.0;
+	ResistorsFlag = brakes.electrodynamic.on;
+	brakes.electrodynamic.resistance = em10Brake.parallel ? 5.5 : 16.0;
+	Im = brakes.electrodynamic.on ? -em10Brake.armature : motoring;
 	Itot = charging + circuit.LineCurrent();
 	EnginePower = voltage * Itot / 1000.0;
 
 	auto const force{em10WheelForces()};
 	ft = DirActive != 0 ? DirAbsolute * force : 0.0;
+	if (brakes.electrodynamic.on)
+	{
+		ft = -std::copysign(force, travelSpeed);
+	}
 	Fw = ft / nPoweredAxles;
 	Mw = Fw * wheelDiameter / 2.0;
 	motorMoment = Mw / Transmision.Ratio;
@@ -182,6 +209,11 @@ double physics::Vehicle::em10WheelForces()
 		auto const motor{motorAtAxle[axle]};
 		auto const moment{groups[motor / 2].moment[motor % 2]};
 		wheelsetForceShares[axle] = moment * ratio * Transmision.Efficiency;
+		if (em10Brake.force > 0.0)
+		{
+			auto const axles{em10Brake.sh[0] && em10Brake.sh[1] ? 4 : 2};
+			wheelsetForceShares[axle] = em10Brake.sh[motor / 2] ? em10Brake.force / axles : 0.0;
+		}
 		force += wheelsetForceShares[axle];
 	}
 	wheelsetForceShared = force > 0.0;

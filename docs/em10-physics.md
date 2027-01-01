@@ -2,7 +2,7 @@
 
 ## Vehicle integration
 
-The EM10 motoring model runs in `physics::Vehicle` when the `Engine:` section
+The EM10 traction and rheostatic brake model runs in `physics::Vehicle` when the `Engine:` section
 selects `DCControl=Thyristor`. Ordinary series motors keep the resistor drive.
 The following fragment illustrates the keys to merge into a test vehicle.
 It omits brakes, auxiliaries, protection settings and cab data.
@@ -58,7 +58,7 @@ ST1 and ST2, PT2 feeds ST3 and ST4.
 | T2 | -3 | PT1 | PT2 |
 | T1 | -4 | PT2 | PT1 |
 
-PA and TA have no automatic current order yet, so the locomotive coasts.
+PA and TA have no automatic current order yet. Manual brake requests still work.
 WG is modelled as a common holding circuit with the individual SG permissions
 selected by NK. Opening WS, losing supply or dropping the existing contactor
 interlock releases the latch. A new WG command is then required. The model
@@ -95,6 +95,63 @@ are reconstructed on load. The full movement test borrows 4E auxiliary
 equipment and brakes to check starting under 3 kV and returning to zero.
 It is not a performance measurement of a complete EM10.
 
+## Rheostatic braking and air
+
+Use a cab with `jointctrl` to operate both sides of NJH. The thyristor drive
+assigns six negative stops to the existing split dynamic brake control.
+These override `DBPN` and `SplitEDPneumaticBrake`. The first step back from
+zero selects 0H, which inhibits traction and leaves the brake released.
+The next five stops request braking on the locomotive alone. A separate
+independent air brake remains usable. The neutral on the motoring side
+(0J) still shares the simulation's zero. No negative position indexes RList.
+
+The 405E contact programme gives five braking positions. Figure 4 in
+405E-I-II A, attachment 3 gives four force curves. This provisional
+assignment uses the peak of each curve as the requested wheel force,
+with H2 halfway between the lowest two. The plotted force is already at
+the wheels and includes all four motors. It receives no second gearing
+or efficiency correction.
+
+| NJH | Joint position | Request (kN) | Low-speed current sum (A) |
+| --- | ---: | ---: | ---: |
+| 0H | -1 | 0 | 0 |
+| H1 | -2 | 58 | 200 |
+| H2 | -3 | 72.5 | 225 |
+| H3 | -4 | 87 | 250 |
+| H4 | -5 | 120 | 300 |
+| H5 | -6 | 155 | 350 |
+
+DTR III N sections 2.4, 3.9 and 3.10 describe the separately excited
+generator circuit. SH closes on each selected pair once motoring current
+has decayed. At release, current falls to zero before SH opens on the next
+step. Reapplying power waits for SH to open. SG selection is retained.
+A single pair supplies half the plotted force on its two axles. The force
+opposes actual motion in either direction. The two ammeters indicate the
+armature currents with the opposite sign. `em10ed` saves SH, SHR, currents,
+force and independent air demand alongside the normal controller position.
+
+At and above 50 km/h the model uses the series connection (16 ohm),
+100 A armature current and approximately 1.2 MW at the wheels for H1–H5.
+Below 50 km/h SHR closes for the parallel connection (5.5 ohm).
+H1 holds 160 A to 33 km/h, H5 holds 250 A to 21 km/h. Below each knee
+the sum of armature and field currents stays constant. The intermediate
+knees and field currents are estimates. Force is interpolated from the
+figure independently of the current readouts. This is a steady-state
+approximation. It leaves out commutation transients, fan loads and the
+power taken by PT for excitation. No braking energy returns to the wire.
+
+For train brake blending use `BrakeValve=EStED` in the vehicle's `Brake:`
+section. This existing distributor gives a pilot pressure and accepts
+continuous ED relief. Other distributors retain their normal pneumatic
+train braking. The test uses EStED as a proxy for PHED. Above a provisional
+0.05 bar deadband the pilot pressure divided by MaxBP requests a fraction
+of 155 kN. The stronger of this and NJH sets the order. The model credits
+the delivered ED force against each request and the air system takes the
+larger residual. Below 2 km/h or on losing supply the full request passes
+to air. This assumes a linear force-to-pressure conversion and has yet
+to be calibrated with the EM10 rigging. The local valve does not vent
+the brake pipe. Automatic braking by UPZ is still pending.
+
 ## Electrical model
 
 The 405E DTR, volume I, chapter III N, sections 2.3 and 3.11 and the main circuit
@@ -116,7 +173,7 @@ With the gates blocked, stored energy can sustain current through the freewheel
 path. The line supplies d1 I1 + d2 I2. The optional group inductance defaults
 to zero until a value for the reactor and motors is available. The dynamic
 tests use a synthetic inductance. Motoring assumes both motors rotate in
-the commanded direction. Rollback and braking require separate circuit states.
+the commanded direction. Rollback under power remains outside this model.
 
 The field current fraction is interpolated through (d, fraction) points
 (0.80, 0.97), (0.84, 0.75), (0.90, 0.69), (1.00, 0.50).
@@ -161,4 +218,4 @@ The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
 Filter discharge and LF dynamics, dedicated protections, slip control,
-rheostatic braking, blending, UPZ and multiple working remain separate steps.
+excitation losses, PHED calibration, UPZ and multiple working remain separate steps.

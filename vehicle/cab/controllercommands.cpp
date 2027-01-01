@@ -137,6 +137,19 @@ void TTrain::OnCommand_jointcontrollerset(TTrain *Train, command_data const &Com
 	if (Command.action != GLFW_RELEASE)
 	{
 		// on press or hold
+		// A single analogue event can cross NJH zero. Clear the opposite order before
+		// the interlock checks the new one, even if no further input event follows.
+		if (Train->controlled->EM10Circuit())
+		{
+			if (Command.param1 >= 0.5)
+			{
+				Train->controlled->DynamicBrakeLevelSet(0.0);
+			}
+			else
+			{
+				Train->set_master_controller(0);
+			}
+		}
 		// value controls brake in range 0-0.5, master controller in range 0.5-1.0
 		if (Command.param1 >= 0.5)
 		{

@@ -322,7 +322,7 @@ public:
 	}
 	bool IncreaseMainController(physics::Vehicle &vehicle, int const speed) const override
 	{
-		return speed > 0 && vehicle.DirActive != 0 && increaseNotch(vehicle, speed);
+		return speed > 0 && vehicle.DirActive != 0 && vehicle.DynamicBrakeRatio() == 0.0 && increaseNotch(vehicle, speed);
 	}
 	bool DecreaseMainController(physics::Vehicle &vehicle, int const speed) const override
 	{
@@ -333,7 +333,8 @@ public:
 		auto const &groups{vehicle.EM10Circuit()->Branches()};
 		if (ammeter == 1 || ammeter == 2)
 		{
-			return groups[ammeter - 1].current;
+			auto const &brake{vehicle.EM10Brake()};
+			return brake.sh[ammeter - 1] ? -brake.armature : groups[ammeter - 1].current;
 		}
 		return ammeter == 0 ? vehicle.Itot : 0.0;
 	}

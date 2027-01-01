@@ -478,8 +478,7 @@ bool physics::Vehicle::IncDynamicBrakeLevel(float const CtrlSpeed)
 		return false;
 	if (brakes.electrodynamic.controllerPosition < 1.0)
 	{
-		brakes.electrodynamic.controllerPosition = std::min(1.0, brakes.electrodynamic.controllerPosition + (double)CtrlSpeed / (double)brakes.electrodynamic.controllerPositions);
-		return true;
+		return DynamicBrakeLevelSet(brakes.electrodynamic.controllerPosition + static_cast<double>(CtrlSpeed) / brakes.electrodynamic.controllerPositions);
 	}
 	return false;
 }
@@ -495,8 +494,7 @@ bool physics::Vehicle::DecDynamicBrakeLevel(float const CtrlSpeed)
 		return false;
 	if (brakes.electrodynamic.controllerPosition > 0.0)
 	{
-		brakes.electrodynamic.controllerPosition = std::max(0.0, brakes.electrodynamic.controllerPosition - (double)CtrlSpeed / (double)brakes.electrodynamic.controllerPositions);
-		return true;
+		return DynamicBrakeLevelSet(brakes.electrodynamic.controllerPosition - static_cast<double>(CtrlSpeed) / brakes.electrodynamic.controllerPositions);
 	}
 	return false;
 }
@@ -508,6 +506,15 @@ bool physics::Vehicle::DynamicBrakeLevelSet(double Position)
 {
 	if (false == brakes.electrodynamic.splitFromPneumatic)
 		return false;
+	if (em10Circuit)
+	{
+		if (!std::isfinite(Position) || (Position > 0.0 && MainCtrlPos() > 0))
+		{
+			return false;
+		}
+		auto const positions{em10::RheostaticBrake::positions};
+		Position = std::round(Position * positions) / positions;
+	}
 	brakes.electrodynamic.controllerPosition = std::clamp(Position, 0.0, 1.0);
 	return true;
 }
@@ -528,6 +535,11 @@ double physics::Vehicle::DynamicBrakeRatio(void) const
 // *************************************************************************************************
 bool physics::Vehicle::DynamicBrakeAvailable(void) const
 {
+	if (em10Circuit)
+	{
+		auto const &gear{em10Switchgear.Status()};
+		return Vel >= em10::RheostaticBrake::cutoff && gear.armed && gear.bypass && DirActive != 0 && lineBreaker.IsClosed();
+	}
 	double const vh0{inductionMotor.braking.offSpeed};
 	if (double const vh1{inductionMotor.braking.fullSpeed}; vh1 <= 0.001)
 	{

@@ -956,6 +956,12 @@ bool physics::Vehicle::LoadFIZ_Text(std::string const &Text)
 bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 {
 	fizTables() = {};
+	if (em10Circuit)
+	{
+		brakes.electrodynamic.splitFromPneumatic = false;
+		brakes.electrodynamic.controllerPosition = 0.0;
+		brakes.electrodynamic.on = false;
+	}
 	// read again, a key left out keeps its value: the one of Power: and Engine:, not the one of the system it runs on
 	if (supplySystems.Base())
 	{
@@ -1010,6 +1016,7 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 	loadFizCircuit(fizlines);
 	em10Circuit.reset();
 	em10Switchgear = {};
+	em10Brake = {};
 	if (auto const engine{fizlines.find("Engine")}; engine != fizlines.end() && !loadEM10Circuit(engine->second))
 	{
 		return false;

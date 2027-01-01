@@ -722,6 +722,9 @@ struct physics::Vehicle::snapshot_members
 				numbers.insert(numbers.end(), {group.reference, group.current, group.duty, group.moment[0], group.moment[1]});
 			}
 			Entry.set_numbers("em10pt", numbers);
+			auto const &ed{V.em10Brake};
+			Entry.set_numbers("em10ed", std::array{ed.sh[0] ? 1.0 : 0.0, ed.sh[1] ? 1.0 : 0.0, ed.parallel ? 1.0 : 0.0,
+			                                     ed.armature, ed.field, ed.force, ed.supplement});
 			auto const &gear{V.em10Switchgear.Status()};
 			Entry.set_numbers("em10sg", std::array{static_cast<double>(gear.selector), gear.voltage, gear.bypass ? 1.0 : 0.0, gear.armed ? 1.0 : 0.0});
 		}
@@ -846,10 +849,30 @@ struct physics::Vehicle::snapshot_members
 		}
 		if (V.em10Circuit && Entry.find("em10pt"))
 		{
+			restore_em10_brake(V, Entry);
 			restore_em10(V, Entry);
 			restore_em10_switchgear(V, Entry);
 		}
 		apply_selective(V, Entry);
+	}
+
+	static void restore_em10_brake(Vehicle &V, snap::record const &Entry)
+	{
+		V.em10Brake = {};
+		if (!Entry.find("em10ed"))
+		{
+			return;
+		}
+		auto const values{Entry.numbers("em10ed")};
+		if (values.size() == 7 && snap::whole_number(values[0], 0, 1) && snap::whole_number(values[1], 0, 1) &&
+		    snap::whole_number(values[2], 0, 1) && values[3] >= 0.0 && values[3] <= 250.0 && values[4] >= 0.0 && values[4] <= 250.0 &&
+		    values[5] >= 0.0 && values[5] <= (values[0] + values[1]) * em10::RheostaticBrake::maximumForce / 2.0 &&
+		    values[6] >= 0.0 && values[6] <= 1.0 && (values[3] > 0.0) == (values[5] > 0.0))
+		{
+			V.em10Brake = {{values[0] != 0.0, values[1] != 0.0}, values[2] != 0.0, values[3], values[4], values[5], values[6]};
+			return;
+		}
+		Entry.refuse("em10ed", "invalid brake contacts, currents, force or air demand");
 	}
 
 	static void restore_em10_switchgear(Vehicle &V, snap::record const &Entry)
