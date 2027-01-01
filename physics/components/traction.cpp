@@ -2052,5 +2052,5 @@ double physics::Vehicle::ShowCurrentP(int AmpN) const
 // the drive of the kind of engine of the vehicle
 TractionDrive const &physics::Vehicle::Drive() const
 {
-	return DriveOf(EngineType);
+	return DriveOf(EngineType, em10Circuit.has_value());
 }

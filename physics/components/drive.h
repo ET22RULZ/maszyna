@@ -68,4 +68,4 @@ public:
 };
 
 // the drive of the given kind of engine
-TractionDrive const &DriveOf(TEngineType type);
+TractionDrive const &DriveOf(TEngineType type, bool thyristor = false);

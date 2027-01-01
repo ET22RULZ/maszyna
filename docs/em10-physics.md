@@ -1,7 +1,47 @@
 # EM10 (405E) traction circuit
 
-This first component runs on the test bench. The simulator does not select it for any
-vehicle yet. No game data or new .fiz keys are required.
+## Vehicle integration
+
+The EM10 motoring model runs in `physics::Vehicle` when the `Engine:` section
+selects `DCControl=Thyristor`. Ordinary series motors keep the resistor drive.
+The following fragment illustrates the keys to merge into a test vehicle.
+It omits brakes, auxiliaries, protection settings and cab data.
+
+```text
+Wheels: D=1.1 Axle=BoBo
+Power: EnginePower=CurrentCollector
+Engine: EngineType=ElectricSeriesMotor DCControl=Thyristor Volt=3000 Trans=16:71
+Cntrl. MCPN=14 SCPN=0 EIMCtrlType=0
+```
+
+Set a positive `PWR` in `Param.` before `Power:` and keep the vehicle's
+collector limits. The drive uses `TransEff` once, at the wheels. It needs four
+powered axles, no `RList` or `MotorParamTable0`, and no secondary controller.
+A release without the thyristor drive cannot run this definition. Deploy
+the simulator change before any corresponding game data.
+
+Position zero opens the contactors. Positions 1 through 14 set a common current
+order in each group. The optional `NJHCurrents` on the same `Engine:` line
+takes 14 strictly increasing values in amperes, separated by colons, with
+0 < I <= 310. Without it the loader logs a provisional linear schedule
+`310 * notch / 14`. This is a test assumption pending the NJH calibration.
+`ChopperInductance` on that line sets the total inductance of one group in H.
+It must be finite and non-negative.
+
+The supply at CF currently follows the traction voltage directly. Both
+converters require a direction, a live supply, a closed breaker, the existing
+motor contactor permissions and inactive ED braking. The regulator runs in
+neutral too, so the line current clears on cutoff. Ammeters 1 and 2 show
+the two armature currents. Ammeter 0 shows converter input current, before
+the vehicle adds auxiliaries. The vehicle uses the larger armature current
+for `Im`. With Polach adhesion each axle has its own speed and force.
+The axle order from the front coupler is ST1, ST2, ST4, ST3.
+
+Snapshots store both groups under `em10pt`. Each has its ramped order,
+current, duty and two motor torques. Field share and wheel force shares
+are reconstructed on load. The full movement test borrows 4E auxiliary
+equipment and brakes to check starting under 3 kV and returning to zero.
+It is not a performance measurement of a complete EM10.
 
 ## Electrical model
 
@@ -68,7 +108,6 @@ when refining the field law. Do not force transitions at fixed speeds.
 The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
-Before enabling this circuit in a vehicle, connect the controls, contactors,
-filter and protections, axle torques, line current, ammeters and snapshot
-state. NJH notch currents and the inductance need confirmation. Rheostatic
-braking, blending, UPZ and multiple working are separate steps.
+The input filter dynamics, group isolation by the direction selector,
+dedicated protections, slip control, rheostatic braking, blending, UPZ
+and multiple working remain separate steps.

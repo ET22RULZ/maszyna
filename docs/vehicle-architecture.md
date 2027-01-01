@@ -247,7 +247,7 @@ flowchart TB
         de["dieselengine.h<br/>DieselEngine, TorqueConverter,<br/>Retarder, EngineHeat"]
         im["inductionmotor.h<br/>InductionMotor (inverters)"]
         dv["devices.h<br/>pumps, fans, valves,<br/>doors, genset, pantograph"]
-        dr["drive.h<br/>TractionDrive: one class<br/>for each EngineType"]
+        dr["drive.h<br/>TractionDrive by engine<br/>and DC control"]
         wi["wipers.h<br/>Wipers: switches, cut-offs,<br/>the strokes of the arms"]
     end
 
@@ -299,7 +299,7 @@ flowchart LR
 | `diesel`, `torqueConverter`, `retarder` | `DieselEngine`, `TorqueConverter`, `Retarder` | `components/dieselengine.h` |
 | `inductionMotor` | `InductionMotor` | `components/inductionmotor.h` |
 | `tractionCut` | `TractionCut` | `components/tractioncut.h` |
-| `Drive()` | `TractionDrive const &` (`DriveOf(EngineType)`) | `components/drive.h` |
+| `Drive()` | `TractionDrive const &` (`DriveOf(EngineType, em10Circuit.has_value())`) | `components/drive.h` |
 | `wipers` | `Wipers` (`WiperSupply` in, `WiperMotion` out for the sounds) | `components/wipers.h` |
 | `SecuritySystem` | `TSecuritySystem` | `vehicle.h`, `components/securitysystem.cpp` |
 | `Couplers`, `Neighbours` | `ByEnd<TCoupling>`, `ByEnd<neighbour_data>` | `vehicle.h`, `couplerphysics.h` |
@@ -318,7 +318,7 @@ they share are in `components/internal.h`, which only they include.
 | `electrics.cpp` | the batteries, the main switch, the pantographs, the converter, heating, lights, the genset |
 | `pneumatics.cpp` | the brake controls, the pipes, the valves, the compressor, the spring brake |
 | `diesel.cpp` | the revolutions of the diesel engine, the gearbox, the clutch, the hydraulic transmission, its heat, the pumps |
-| `drive.cpp` | the `TractionDrive` classes, one for each `EngineType` |
+| `drive.cpp` | the `TractionDrive` classes by `EngineType`, with resistor and thyristor drives for DC series motors |
 | `couplers.cpp` | coupling, the forces in the couplers, automatic coupling |
 | `collisions.cpp` | collisions, crush, derailment and putting back on the rails |
 | `commands.cpp` | the `VehicleCommand`s between vehicles (`RunCommand`, `RunInternalCommand`, `SendCtrlToNext`) |

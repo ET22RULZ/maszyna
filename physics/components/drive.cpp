@@ -225,33 +225,10 @@ public:
 	}
 };
 
-// series wound direct current motors, started through resistors
-class SeriesMotorDrive final : public TractionDrive
+// Common overhead supply, relays and reverser of both DC drives
+class LineFedDCDrive : public TractionDrive
 {
 public:
-	void UpdateTractionForce(physics::Vehicle &vehicle, DriveStep const &step) const override
-	{
-		vehicle.SeriesMotorTractionForce(step.dt);
-	}
-	bool IncreaseMainController(physics::Vehicle &vehicle, int const speed) const override
-	{
-		return vehicle.IncMainCtrlSeriesMotor(speed);
-	}
-	bool DecreaseMainController(physics::Vehicle &vehicle, int const speed) const override
-	{
-		return vehicle.DecMainCtrlSeriesMotor(speed);
-	}
-	void UpdateVentilators(physics::Vehicle &vehicle, double const dt) const override
-	{
-		if (vehicle.MainCircuitPowered())
-		{
-			vehicle.UpdateResistorBlowers(dt);
-		} // mains
-		else
-		{
-			vehicle.RventRot *= std::max(0.0, 1.0 - vehicle.RVentSpeed * dt);
-		}
-	}
 	bool MainsPowerAvailable(physics::Vehicle const &vehicle) const override
 	{
 		return linePowerAvailable(vehicle);
@@ -278,11 +255,6 @@ public:
 			vehicle.RaiseEventFlag();
 		}
 	}
-	bool UpdateEngine(physics::Vehicle &vehicle, double /*dt*/) const override
-	{
-		// automatyczny rozruch
-		return vehicle.AutoRelayCheck();
-	}
 	void UpdateEngineVoltage(physics::Vehicle &vehicle, double const dt) const override
 	{
 		vehicle.lineContactors.AdvanceSwitchTimer(dt);
@@ -297,6 +269,67 @@ public:
 		{
 			vehicle.EngineVoltage *= vehicle.DirAbsolute; // the reverser of the active cab, relative to the couplers
 		}
+	}
+};
+
+// series wound direct current motors, started through resistors
+class SeriesMotorDrive final : public LineFedDCDrive
+{
+public:
+	void UpdateTractionForce(physics::Vehicle &vehicle, DriveStep const &step) const override
+	{
+		vehicle.SeriesMotorTractionForce(step.dt);
+	}
+	bool IncreaseMainController(physics::Vehicle &vehicle, int const speed) const override
+	{
+		return vehicle.IncMainCtrlSeriesMotor(speed);
+	}
+	bool DecreaseMainController(physics::Vehicle &vehicle, int const speed) const override
+	{
+		return vehicle.DecMainCtrlSeriesMotor(speed);
+	}
+	void UpdateVentilators(physics::Vehicle &vehicle, double const dt) const override
+	{
+		if (vehicle.MainCircuitPowered())
+		{
+			vehicle.UpdateResistorBlowers(dt);
+		} // mains
+		else
+		{
+			vehicle.RventRot *= std::max(0.0, 1.0 - vehicle.RVentSpeed * dt);
+		}
+	}
+	bool UpdateEngine(physics::Vehicle &vehicle, double /*dt*/) const override
+	{
+		// automatyczny rozruch
+		return vehicle.AutoRelayCheck();
+	}
+};
+
+// The current regulator runs once per step, including the decay of current in neutral.
+class EM10Drive final : public LineFedDCDrive
+{
+public:
+	void BeforeTractionForce(physics::Vehicle &vehicle, double const dt) const override
+	{
+		vehicle.EM10TractionForce(dt);
+	}
+	bool IncreaseMainController(physics::Vehicle &vehicle, int const speed) const override
+	{
+		return speed > 0 && vehicle.DirActive != 0 && increaseNotch(vehicle, speed);
+	}
+	bool DecreaseMainController(physics::Vehicle &vehicle, int const speed) const override
+	{
+		return speed > 0 && decreaseNotch(vehicle, speed);
+	}
+	double ShowCurrent(physics::Vehicle const &vehicle, int const ammeter) const override
+	{
+		auto const &groups{vehicle.EM10Circuit()->Branches()};
+		if (ammeter == 1 || ammeter == 2)
+		{
+			return groups[ammeter - 1].current;
+		}
+		return ammeter == 0 ? vehicle.Itot : 0.0;
 	}
 };
 
@@ -577,13 +610,14 @@ UnmodelledDrive const unmodelledDrive{};
 DumbDrive const dumbDrive{};
 WheelsDrivenDrive const wheelsDrivenDrive{};
 SeriesMotorDrive const seriesMotorDrive{};
+EM10Drive const em10Drive{};
 InductionMotorDrive const inductionMotorDrive{};
 DieselMechanicalDrive const dieselMechanicalDrive{};
 DieselElectricDrive const dieselElectricDrive{};
 
 } // namespace
 
-TractionDrive const &DriveOf(TEngineType const type)
+TractionDrive const &DriveOf(TEngineType const type, bool const thyristor)
 {
 	using enum TEngineType;
 	switch (type)
@@ -593,6 +627,10 @@ TractionDrive const &DriveOf(TEngineType const type)
 	case WheelsDriven:
 		return wheelsDrivenDrive;
 	case ElectricSeriesMotor:
+		if (thyristor)
+		{
+			return em10Drive;
+		}
 		return seriesMotorDrive;
 	case ElectricInductionMotor:
 		return inductionMotorDrive;

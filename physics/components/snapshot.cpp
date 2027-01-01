@@ -714,6 +714,15 @@ struct physics::Vehicle::snapshot_members
 		{
 			Entry.set_numbers(V.dieselMainCircuit->RecordName(), dieselcircuit_numbers(V));
 		}
+		if (V.em10Circuit)
+		{
+			std::vector<double> numbers;
+			for (auto const &group : V.em10Circuit->Branches())
+			{
+				numbers.insert(numbers.end(), {group.reference, group.current, group.duty, group.moment[0], group.moment[1]});
+			}
+			Entry.set_numbers("em10pt", numbers);
+		}
 		capture_selective(Entry, V);
 	}
 
@@ -833,7 +842,35 @@ struct physics::Vehicle::snapshot_members
 		{
 			restore_dieselcircuit(V, Entry);
 		}
+		if (V.em10Circuit && Entry.find("em10pt"))
+		{
+			restore_em10(V, Entry);
+		}
 		apply_selective(V, Entry);
+	}
+
+	static void restore_em10(Vehicle &V, snap::record const &Entry)
+	{
+		auto const numbers{Entry.numbers("em10pt")};
+		em10::TractionCircuit::Groups groups{};
+		constexpr std::size_t perGroup{5};
+		if (numbers.size() != perGroup * groups.size())
+		{
+			Entry.refuse("em10pt", "expected five numbers per converter");
+			return;
+		}
+		for (std::size_t i = 0; i < groups.size(); ++i)
+		{
+			auto const offset{perGroup * i};
+			groups[i] = {.reference = numbers[offset], .current = numbers[offset + 1], .duty = numbers[offset + 2],
+			             .moment = {numbers[offset + 3], numbers[offset + 4]}};
+		}
+		if (!V.em10Circuit->Restore(groups))
+		{
+			Entry.refuse("em10pt", "invalid converter state");
+			return;
+		}
+		V.em10WheelForces();
 	}
 
 	static void apply_selective(Vehicle &V, snap::record const &Entry)

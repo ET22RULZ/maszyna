@@ -1008,6 +1008,11 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 		supplySystems = {};
 	}
 	loadFizCircuit(fizlines);
+	em10Circuit.reset();
+	if (auto const engine{fizlines.find("Engine")}; engine != fizlines.end() && !loadEM10Circuit(engine->second))
+	{
+		return false;
+	}
 	// Operacje na zebranych parametrach - przypisywanie do wlasciwych zmiennych i ustawianie
 	// zaleznosci
 

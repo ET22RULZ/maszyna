@@ -46,6 +46,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/wheelsetadhesion.h"
 #include "physics/components/dieselgenerator.h"
 #include "physics/components/dieselelectricmaincircuit.h"
+#include "physics/components/em10/tractioncircuit.h"
 #include "physics/components/shuntresistancerelay.h"
 #include "physics/components/dieselcooling.h"
 #include "physics/components/supplysystem.h"
@@ -819,6 +820,7 @@ class Vehicle
 	// the main circuit gives the current and the force: defined, and neither shunting (ShuntMode) nor the integrated
 	// controller (EIMCtrlType) takes them
 	bool DieselCircuitInCharge() const;
+	em10::TractionCircuit const *EM10Circuit() const { return em10Circuit ? &*em10Circuit : nullptr; }
 	// the position of the master controller, counted from the highest one giving no power, on which the line contactors of
 	// a diesel-electric close: the first, or the one the main circuit of its own parts says (ExcitationSteps:), as the X of
 	// the SM41 after its S
@@ -1703,6 +1705,7 @@ class Vehicle
 	void DumbTractionForce(double PosRatio);
 	void WheelsDrivenTractionForce(double dt);
 	void SeriesMotorTractionForce(double dt);
+	void EM10TractionForce(double dt);
 	void SeriesMotorDynamicBrake(double dt);
 	void DieselEngineTractionForce(double dt, double dmoment, double dtrans);
 	void DieselElectricTractionForce(double tmp, double dt);
@@ -2278,8 +2281,9 @@ class Vehicle
 	WheelsetAdhesion wheelsetAdhesion; // the wheelsets of AdhesionModel=Polach
 	MotorDisconnector motorDisconnector; // running on part of the motors, PoweredAxlesEmergency
 	DieselGovernor dieselGovernor; // the engine's governor of DieselTorqueModel=Yes
+	std::optional<em10::TractionCircuit> em10Circuit;
 	DieselElectricCircuitSlot dieselMainCircuit; // the main circuit of a diesel-electric by its own parts, if it has one
-	std::array<double, DieselElectricMainCircuit::maxMotors> wheelsetForceShares{}; // of the tractive force, by the motors of dieselMainCircuit
+	std::array<double, DieselElectricMainCircuit::maxMotors> wheelsetForceShares{}; // of the tractive force, by the motors of the main circuit
 	bool wheelsetForceShared{false}; // the shares are those of the last step
 	double wheelsetForceDivisor{1.0}; // what the shares are divided by (DieselElectricMainCircuit::ShareForce)
 	bool circuitBlewFuse{false}; // FuseFlag set by an overcurrent relay of dieselMainCircuit, which the relay mends dropping out
@@ -2489,6 +2493,8 @@ class Vehicle
 	void completeDEMotor();
 	// after the definition is read: the main circuit of its own parts only with what it needs of the rest
 	void completeDieselCircuitDefinition();
+	bool loadEM10Circuit(std::string const &engine);
+	double em10WheelForces();
 	bool readWiperList(std::string const &line);
 	bool readDimmerList(std::string const &line);
 	bool readLightsList(std::string const &Input);

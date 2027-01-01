@@ -808,7 +808,7 @@ bool physics::Vehicle::DieselCircuitInCharge() const
 
 std::span<double const> physics::Vehicle::circuitForceShares() const
 {
-	if (false == wheelsetForceShared || false == DieselCircuitInCharge())
+	if (false == wheelsetForceShared || (!em10Circuit && false == DieselCircuitInCharge()))
 	{
 		return {};
 	}

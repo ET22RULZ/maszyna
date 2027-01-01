@@ -19,11 +19,13 @@ namespace physics::em10
 class TractionCircuit
 {
   public:
+	static constexpr int notchCount = 14;
 	struct Config
 	{
 		double maxCurrent{310.0}; // per group [A]
 		double riseTime{6.0}; // zero to maxCurrent [s]
 		double inductance{0.0}; // LS plus both motors [H], zero for the static balance
+		std::array<double, notchCount> notchCurrents{}; // NJH positions 1..14 [A]
 	};
 	Config config;
 
@@ -68,6 +70,7 @@ class TractionCircuit
 	Groups const &Branches() const { return groups; }
 	double LineCurrent() const { return groups[0].LineCurrent() + groups[1].LineCurrent(); }
 	void Update(Inputs const &in);
+	bool Restore(Groups const &saved);
 
   private:
 	Groups groups{};

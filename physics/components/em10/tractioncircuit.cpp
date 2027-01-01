@@ -189,6 +189,30 @@ TractionCircuit::Pulse TractionCircuit::Group::Switching() const
 	return {continuous, 0.0, 0.0};
 }
 
+bool TractionCircuit::Restore(Groups const &saved)
+{
+	auto const limit{std::clamp(config.maxCurrent, 0.0, maximumCurrent)};
+	for (auto const &group : saved)
+	{
+		if (!(group.reference >= 0.0 && group.reference <= limit && group.current >= 0.0 && group.current <= limit &&
+		      group.duty >= 0.0 && group.duty <= 1.0))
+		{
+			return false;
+		}
+		auto const maximum{group.current * fluxAt(group.current).at(group.duty) + 1e-6};
+		if (!std::ranges::all_of(group.moment, [maximum](double moment) { return moment >= 0.0 && moment <= maximum; }))
+		{
+			return false;
+		}
+	}
+	groups = saved;
+	for (auto &group : groups)
+	{
+		group.fieldShare = fieldShare(group.duty);
+	}
+	return true;
+}
+
 void TractionCircuit::Update(Inputs const &in)
 {
 	if (!(in.dt > 0.0))

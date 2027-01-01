@@ -58,7 +58,7 @@ bool physics::Vehicle::CheckLocomotiveParameters(bool ReadyFlag, int /*Dir*/)
 	CompleteDieselElectricDefinition();
 	completeDieselCircuitDefinition();
 
-	if (contains(AxleArangement, "o") && EngineType == TEngineType::ElectricSeriesMotor)
+	if (!em10Circuit && contains(AxleArangement, "o") && EngineType == TEngineType::ElectricSeriesMotor)
 	{
 		// test poprawnosci ilosci osi indywidualnie napedzanych
 		OK = RList[1].Bn * RList[1].Mn == nPoweredAxles;

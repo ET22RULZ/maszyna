@@ -1,0 +1,225 @@
+/*
+This Source Code Form is subject to the
+terms of the Mozilla Public License, v.
+2.0. If a copy of the MPL was not
+distributed with this file, You can
+obtain one at
+http://mozilla.org/MPL/2.0/.
+*/
+
+#include "stdafx.h"
+#include "doctest.h"
+#include "drive.h"
+
+#include "physics/components/drive.h"
+#include "physics/vehicle.h"
+#include "simulation/simulationsnapshot.h"
+
+namespace
+{
+std::string definition(std::string const &options = {}, int positions = 14)
+{
+	return "Param. M=72000 PWR=960 Vmax=80\n"
+	       "Wheels: D=1.1 Axle=BoBo\n"
+	       "Power: EnginePower=CurrentCollector MaxVoltage=4000 MinV=2000\n"
+	       "Engine: EngineType=ElectricSeriesMotor Volt=3000 Trans=16:71 TransEff=0.96 " + options +
+	       "\nCntrl. MCPN=" + std::to_string(positions) + " SCPN=0\n";
+}
+
+void prepare(physics::Vehicle &v, std::string const &options = {})
+{
+	REQUIRE(v.LoadFIZ_Text(definition("DCControl=Thyristor " + options)));
+	REQUIRE(v.EM10Circuit() != nullptr);
+	REQUIRE(v.CheckLocomotiveParameters(false, 1));
+	v.CabActive = 1;
+	v.DirActive = 1;
+	v.DirAbsolute = 1;
+	v.lineBreaker.Close();
+	v.protection.config.hasPressureSwitch = false;
+	v.pantographCircuit.SetSupplyVoltage(3000.0);
+}
+
+double step(physics::Vehicle &v, double dt = 0.01)
+{
+	v.Drive().UpdateEngineVoltage(v, dt);
+	return v.TractionForce(dt);
+}
+} // namespace
+
+TEST_CASE("EM10 - only an explicit thyristor definition selects the circuit")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	REQUIRE(v.LoadFIZ_Text(definition()));
+	CHECK(v.EM10Circuit() == nullptr);
+	auto const &series{v.Drive()};
+	REQUIRE(v.LoadFIZ_Text(definition("DCControl=Thyristor")));
+	CHECK(&series != &v.Drive());
+	REQUIRE(v.LoadFIZ_Text(definition()));
+	CHECK(v.EM10Circuit() == nullptr);
+	CHECK(&series == &v.Drive());
+}
+
+TEST_CASE("EM10 - reject malformed NJH schedules and incompatible vehicle parameters")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	for (auto const bad : {"1:2", "1:2:3:4:5:6:7:8:9:10:11:12:13:311", "1:2:3:4:5:6:7:8:9:10:11:12:13:13",
+	                       "1:2:3:4:5:6:7:8:9:10:11:12:13:nan", "1:2:3:4:5:6:7:8:9:10:11:12:13:14:15"})
+	{
+		CHECK_FALSE(v.LoadFIZ_Text(definition(std::string{"DCControl=Thyristor NJHCurrents="} + bad)));
+	}
+	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor ChopperInductance=-1")));
+	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor ChopperInductance=0.5x")));
+	CHECK_FALSE(v.LoadFIZ_Text(definition("DCControl=Thyristor", 13)));
+	auto twoAxles{definition("DCControl=Thyristor")};
+	twoAxles.replace(twoAxles.find("BoBo"), 4, "Bo");
+	CHECK_FALSE(v.LoadFIZ_Text(twoAxles));
+	CHECK(v.EM10Circuit() == nullptr);
+}
+
+TEST_CASE("EM10 - NJH controls both PT currents and the wire sees their input")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v, "NJHCurrents=40:60:80:110:130:150:170:190:210:220:240:260:290:310");
+	CHECK(step(v) == 0.0);
+	REQUIRE(v.IncMainCtrl(1));
+	CHECK(step(v, 1.0) > 0.0);
+	CHECK(v.ShowCurrent(1) == doctest::Approx(40.0));
+	REQUIRE(v.IncMainCtrl(13));
+	CHECK_FALSE(v.IncMainCtrl(1));
+	auto const force{step(v, 6.0)};
+	CHECK(v.MainCtrlActualPos == 14);
+	CHECK(v.lineContactors.IsClosed());
+	CHECK_FALSE(v.ResistorsFlag);
+	CHECK(v.ShowCurrent(1) == doctest::Approx(310.0));
+	CHECK(v.ShowCurrent(2) == doctest::Approx(310.0));
+	CHECK(v.CatenaryCurrent() == doctest::Approx(2.0 * 310.0 * 2.0 * 310.0 * 0.6319 / 3000.0));
+	CHECK(v.ShowCurrent(0) == doctest::Approx(v.CatenaryCurrent()));
+	CHECK(v.EnginePower == doctest::Approx(v.CatenaryCurrent() * 3.0));
+	CHECK(force == doctest::Approx(4.0 * v.EM10Circuit()->Branches()[0].moment[0] * 71.0 / 16.0 * 0.96 / 0.55));
+	REQUIRE(v.DecMainCtrl(1));
+	step(v);
+	CHECK(v.ShowCurrent(2) == doctest::Approx(290.0));
+	REQUIRE(v.DecMainCtrl(13));
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.lineContactors.IsClosed());
+	CHECK(v.CatenaryCurrent() == 0.0);
+}
+
+TEST_CASE("EM10 - reverser, breaker, contactor and fuse cut traction")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.SetMainCtrlPos(14);
+	REQUIRE(step(v, 3.0) > 0.0);
+	CHECK(v.ShowCurrent(1) == doctest::Approx(155.0));
+	SUBCASE("neutral") { v.DirActive = v.DirAbsolute = 0; }
+	SUBCASE("breaker") { v.lineBreaker.Open(); }
+	SUBCASE("forced open") { v.lineContactors.ForceOpen(true); }
+	SUBCASE("fuse") { v.FuseFlag = true; }
+	SUBCASE("braking") { v.brakes.electrodynamic.on = true; }
+	SUBCASE("pressure switch")
+	{
+		v.protection.config.hasPressureSwitch = true;
+		v.brakePipe.SetPressure(0.0);
+	}
+	SUBCASE("lost supply") { v.pantographCircuit.SetSupplyVoltage(0.0); }
+	CHECK(step(v) == 0.0);
+	CHECK(v.ShowCurrent(1) == 0.0);
+	CHECK(v.CatenaryCurrent() == 0.0);
+	CHECK_FALSE(v.lineContactors.IsClosed());
+}
+
+TEST_CASE("EM10 - reverse traction falls off at high speed")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.DirActive = v.DirAbsolute = -1;
+	v.SetMainCtrlPos(14);
+	auto const start{step(v, 6.0)};
+	CHECK(start < 0.0);
+	v.SetSpeedForTest(-60.0);
+	auto const running{step(v)};
+	CHECK(running < 0.0);
+	CHECK(running > start);
+	CHECK(v.ShowCurrent(1) < 310.0);
+}
+
+TEST_CASE("EM10 - a slipping third axle changes PT2 and ST4 independently of PT1")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	v.SetMainCtrlPos(14);
+	v.WheelsetsForTest().config.enabled = true;
+	v.WheelsetsForTest().RestoreSlips(std::array{0.0, 0.0, 3.0, 0.0});
+	step(v, 6.0);
+	auto const &groups{v.EM10Circuit()->Branches()};
+	CHECK(groups[1].duty > groups[0].duty);
+	CHECK(groups[1].moment[1] < groups[1].moment[0]);
+	CHECK(groups[0].moment[0] == groups[0].moment[1]);
+	v.WheelsetsForTest().RestoreSlips(std::array{0.0, 0.0, 25.0, 0.0});
+	step(v);
+	CHECK(v.ShowCurrent(1) == doctest::Approx(310.0));
+	CHECK(v.ShowCurrent(2) < v.ShowCurrent(1));
+}
+
+TEST_CASE("EM10 - a snapshot resumes both regulators and current decays off the wire")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v, "ChopperInductance=0.1");
+	v.SetMainCtrlPos(14);
+	step(v, 2.0);
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	REQUIRE(saved.numbers("em10pt").size() == 10);
+	auto const force{step(v)};
+	auto const current{v.CatenaryCurrent()};
+	step(v, 4.0);
+	v.SnapshotLoad(saved);
+	CHECK(step(v) == doctest::Approx(force));
+	CHECK(v.CatenaryCurrent() == doctest::Approx(current));
+	auto const before{v.ShowCurrent(1)};
+	v.lineBreaker.Open();
+	step(v);
+	CHECK(v.CatenaryCurrent() == 0.0);
+	CHECK(v.ShowCurrent(1) > 0.0);
+	CHECK(v.ShowCurrent(1) < before);
+}
+
+TEST_CASE("EM10 - an invalid second group cannot partially overwrite a circuit")
+{
+	physics::em10::TractionCircuit circuit;
+	auto saved{circuit.Branches()};
+	saved[0].reference = 150.0;
+	saved[1].duty = 1.1;
+	CHECK_FALSE(circuit.Restore(saved));
+	CHECK(circuit.Branches()[0].reference == 0.0);
+	saved[1].duty = 1.0;
+	saved[1].moment[0] = 100.0;
+	CHECK_FALSE(circuit.Restore(saved));
+	CHECK(circuit.Branches()[0].reference == 0.0);
+}
+
+TEST_CASE("EM10 - a complete vehicle starts from cold under 3 kV without a resistor list")
+{
+	// Borrow the 4E auxiliary equipment and brakes solely to exercise the full movement loop.
+	auto fixture{test::definition::fiz("4e_v1/4e")};
+	fixture.remove("RList").remove("MotorParamTable0").remove("Circuit");
+	fixture.set("Engine", "DCControl", "Thyristor").set("Engine", "Trans", "16:71").set("Engine", "Volt", 3000);
+	fixture.set("Wheels", "D", 1.1).set("Cntrl", "MCPN", 14).set("Cntrl", "SCPN", 0);
+	test::vehicle loco{fixture, 0.0, "test", 1};
+	auto const driver{test::driving(loco)};
+	test::track const track{.friction = 0.25, .voltage = test::catenary_3kv, .name = "EM10"};
+	REQUIRE(test::start_up(driver, track));
+	test::release_brakes(driver.cab);
+	test::drive(driver, track, 30.0);
+	REQUIRE(loco->IncMainCtrl(7));
+	test::drive(driver, track, 6.0);
+	CHECK(loco->Vel > 1.0);
+	CHECK(loco->ShowCurrent(1) == doctest::Approx(155.0));
+	CHECK(loco->ShowCurrent(2) == doctest::Approx(155.0));
+	CHECK(loco->CatenaryCurrent() > 0.0);
+	REQUIRE(loco->DecMainCtrl(7));
+	loco.run(0.1, track);
+	CHECK(loco->ShowCurrent(1) == 0.0);
+	CHECK_FALSE(loco->lineContactors.IsClosed());
+}
