@@ -16,6 +16,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "vehicle/Driver.h"
+#include "vehicle/em10driver.h"
 #include "physics/vehicle.h"
 #include "utilities/globalsimulation.h"
 #include "utilities/translation.h"
@@ -481,6 +482,15 @@ TController::control_handles() {
 
     switch( mvControlling->EngineType ) {
     case TEngineType::ElectricSeriesMotor: {
+        if (mvControlling->EM10Circuit())
+        {
+            // NJH is a current order, without series/parallel notches.
+            if (!Ready || !em10_driver::GroupsReady(*mvControlling))
+            {
+                cue_action(driver_hint::mastercontrollersetzerospeed);
+            }
+            break;
+        }
         // styczniki liniowe rozłączone    yBARC
         if( false == mvControlling->lineContactors.IsClosed()
          && false == mvControlling->DelayCtrlFlag()

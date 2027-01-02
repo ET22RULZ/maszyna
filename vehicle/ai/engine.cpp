@@ -16,6 +16,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "vehicle/Driver.h"
+#include "vehicle/em10driver.h"
 #include "physics/vehicle.h"
 #include "utilities/translation.h"
 #include "utilities/Logs.h"
@@ -204,6 +205,23 @@ bool TController::is_engine_prepared() const
 // the main circuit or the engine started, and then what it supplies; with a warm enough engine and the voltage there. true: all of it is on
 bool TController::start_engine()
 {
+    if (aiControlled && occupied->EM10Circuit())
+    {
+        if (iDirection == 0)
+        {
+            iDirection = occupied->CabActive;
+            if (occupied->Vel >= EU07_AI_NOMOVEMENT)
+            {
+                iDirection = occupied->V() >= 0.0 ? 1 : -1;
+            }
+        }
+        auto const prepared{em10_driver::Prepare(*occupied, iDirection)};
+        if (occupied->lineBreaker.IsClosed())
+        {
+            prepare_brakes();
+        }
+        return prepared && is_engine_prepared();
+    }
     // najpierw ustalamy kierunek, jeśli nie został ustalony
     PrepareDirection();
 
@@ -250,7 +268,7 @@ bool TController::PrepareEngine()
         prepare_diesel_engine();
     }
 
-    if( mvControlling->lineBreaker.config.pantographsRequireIt
+    if( !occupied->EM10Circuit() && mvControlling->lineBreaker.config.pantographsRequireIt
      && IsAnyLineBreakerOpen ) {
         // the pantographs rise only through the closed line breaker, which closes without their voltage
         PrepareDirection();
@@ -267,6 +285,10 @@ bool TController::PrepareEngine()
      && pantographUnit->EnginePowerSource.CollectorParameters.CollectorsNo > 0
      && false == m_gensettakeover.KeepsPantographsDown() ) {
         prepare_pantographs( sufficientpantographpressure );
+        if (aiControlled && occupied->EM10Circuit())
+        {
+            em10_driver::PrepareAir(*occupied);
+        }
     }
 
     // from the wire, or from the genset of a dual-mode vehicle with its traction selector there
@@ -369,6 +391,12 @@ bool TController::ReleaseEngine() {
         cue_action( trainbrakeapply );
     }
 
+    if (aiControlled && occupied->EM10Circuit())
+    {
+        cue_action(mastercontrollersetzerospeed);
+        occupied->DynamicBrakeLevelSet(0.0);
+        occupied->SetEM10GroupContactors(false);
+    }
     cue_action( mastercontrollersetreverserunlock );
     cue_action( directionnone );
     // zamykanie drzwi
@@ -508,6 +536,10 @@ TController::PrepareDirection() {
             iDirection = occupied->V() >= 0 ? 1 : // jazda w kierunku sprzęgu 0
 			                                  -1; // jazda w kierunku sprzęgu 1
         }
+    }
+    if (aiControlled && occupied->EM10Circuit() && !em10_driver::GroupsReady(*occupied))
+    {
+        return;
     }
     cue_action( driver_hint::mastercontrollersetreverserunlock );
     cue_action(

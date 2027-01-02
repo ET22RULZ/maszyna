@@ -1412,6 +1412,7 @@ set(CORE_SOURCES
 "vehicle/blackboxfile.cpp"
 "utilities/physicslog.cpp"
 "vehicle/enginestart.cpp"
+"vehicle/em10driver.cpp"
 "vehicle/brakesetting.cpp"
 "vehicle/fieldshunting.cpp"
 "vehicle/gaugewrap.cpp"

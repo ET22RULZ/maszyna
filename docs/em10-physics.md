@@ -69,6 +69,42 @@ WG picks up the eligible groups. NK selects among them. Opening WS or
 losing supply releases both holding circuits. Press WG again after restoring
 the supply and restarting ventilation.
 
+## AI driver
+
+The AI operates the controls of a single EM10 or the master desk of a
+directly coupled pair. Use the same vehicle and jumper settings as for
+manual driving. The AI follows the normal orders for the pantographs,
+departure, acceleration, brake pipe and securing the train.
+
+1. With BA on and the desk active, the AI attends the small compressor
+   and air cock of each locomotive locally. It reconnects each manual
+   cock when that locomotive's supply pipe exceeds 4.5 bar.
+2. With traction voltage present, it returns NJH and NK to zero and
+   closes WS I and, where fitted, WS II. A conventional ground or motor
+   relay that requires a direction for reset gets a temporary direction
+   before this step. Each breaker still checks its own protections.
+3. It starts WDP, WDC and the blowers. The AI waits for each fitted
+   converter, air pressure, filter bypass and ventilation interlock.
+   It operates WG and checks that the contactors hold on both locomotives.
+4. It selects P1.2 or T1.2 relative to the occupied cab. Each request
+   for more power moves NJH up one current notch. The standard AI
+   controls the speed through these steps. It does not set NV or use
+   the resistor drive's field weakening and changeover logic.
+5. For service braking with the locomotive alone or a pair without
+   wagons, the first brake request takes NJH through zero and 0H to H1.
+   Subsequent requests increase it up to H5. A decrease from H1 returns
+   straight to neutral. The normal air controls remain available for
+   further braking, stopping below the ED cut-off and forced pneumatic
+   or emergency braking. With wagons the train brake governs the demand.
+   An EStED distributor can then request ED through its pilot pressure.
+
+If WG drops, the AI has to prepare the circuit again. It cannot change
+through neutral while PBN holds NK. It checks selector agreement on II
+and retries a missed step before applying power. The local operations on
+II represent crew preparation. They do not add new jumper connections.
+The choice of manual running positions and the use of H1–H5 for light
+engines are AI driving policies.
+
 ## Traction motor ventilation and isolation
 
 The 405E DTR, volume I, III N sections 3.6 and 5.3.1–5.3.3 (PDF pages

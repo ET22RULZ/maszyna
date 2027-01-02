@@ -16,6 +16,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/vehicle.h"
 #include "simulation/simulationsnapshot.h"
 #include "vehicle/enginestart.h"
+#include "vehicle/em10driver.h"
 
 #include <cmath>
 
@@ -2040,4 +2041,159 @@ TEST_CASE("EM10 - loading a snapshot preserves the remaining PTC delay and a lat
 	CHECK(v.EM10Auxiliaries().Status().nc);
 	CHECK_FALSE(v.lineBreaker.IsClosed());
 	CHECK_FALSE(v.air.compressor.IsRunning());
+}
+
+TEST_CASE("EM10 - AI starts from cold, powers and brakes a single locomotive or a pair")
+{
+	for (bool const multiple : {false, true})
+	{
+		CAPTURE(multiple);
+		test::consist train;
+		auto fixture{em10Fixture()};
+		fixture.set("Cntrl", "LineContactorsInterlock", "MotorBlowers").set("Cntrl", "MotorBlowersStart", "Manual");
+		auto &lead{train.add(fixture, 1).physics()};
+		auto const jumper{Coupling::coupler | Coupling::brakeHose | Coupling::mainHose | Coupling::control};
+		auto *second{multiple ? &train.add(fixture, 0, jumper).physics() : nullptr};
+		auto const driver{test::driving(train)};
+		test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "EM10 AI"};
+		bool ready{};
+		for (int s = 0; s < 300 && !ready; ++s)
+		{
+			lead.BatterySwitch(true);
+			if (lead.lowVoltage.Is24vAvailable())
+			{
+				lead.CabActivisation();
+			}
+			em10_driver::PrepareAir(lead);
+			lead.OperatePantographsValve(operation_t::enable);
+			lead.OperatePantographValve(VehicleEnd::rear, operation_t::enable);
+			if (lead.EnginePowerSourceVoltage() > lead.TractionSupplyMinVoltage())
+			{
+				ready = em10_driver::Prepare(lead, 1);
+			}
+			if (!ready)
+			{
+				CHECK(lead.DirActive == 0);
+				CHECK(lead.MainCtrlPos() == 0);
+			}
+			test::drive(driver, dry, 1.0);
+		}
+		REQUIRE(ready);
+		REQUIRE(lead.EM10Partner() == second);
+		REQUIRE(lead.EM10Switchgear().Status().selector == 1);
+		REQUIRE(lead.pantographAir.IsConnectedToMainReservoir());
+		REQUIRE(em10_driver::GroupsReady(lead));
+		if (second)
+		{
+			CHECK(second->lineBreaker.IsClosed());
+			CHECK(second->converter.IsRunning());
+			CHECK(second->pantographAir.IsConnectedToMainReservoir());
+			CHECK(second->EM10Switchgear().Status().selector == 1);
+		}
+		test::release_brakes(lead);
+		test::drive(driver, dry, 30.0);
+		for (int i = 0; i < 7; ++i)
+		{
+			REQUIRE(em10_driver::IncreasePower(lead));
+		}
+		test::drive(driver, dry, 7.0);
+		CHECK(lead.ShowCurrent(1) == doctest::Approx(155.0));
+		REQUIRE(lead.Vel > 5.0);
+		auto const speed{lead.Vel};
+		int const count{multiple ? 2 : 1};
+		CHECK_FALSE(em10_driver::IncreaseBrake(lead, count + 1));
+		REQUIRE(em10_driver::IncreaseBrake(lead, count));
+		CHECK(lead.MainCtrlPos() == 0);
+		CHECK(lead.DynamicBrakeRatio() == doctest::Approx(2.0 / 6));
+		CHECK_FALSE(em10_driver::IncreasePower(lead));
+		test::drive(driver, dry, 1.0);
+		CHECK(lead.EM10Brake().force > 0.0);
+		CHECK(lead.Vel < speed);
+		if (second)
+		{
+			CHECK(second->EM10Brake().force > 0.0);
+		}
+		for (int position = 3; position <= 6; ++position)
+		{
+			REQUIRE(em10_driver::IncreaseBrake(lead, count));
+			CHECK(lead.DynamicBrakeRatio() == doctest::Approx(position / 6.0));
+		}
+		CHECK_FALSE(em10_driver::IncreaseBrake(lead, count));
+		for (int position = 6; position >= 2; --position)
+		{
+			REQUIRE(em10_driver::DecreaseBrake(lead));
+		}
+		CHECK(lead.DynamicBrakeRatio() == 0.0);
+		CHECK_FALSE(em10_driver::DecreaseBrake(lead));
+		test::drive(driver, dry, 5.0);
+		REQUIRE(em10_driver::IncreasePower(lead));
+		test::drive(driver, dry, 1.0);
+		CHECK(lead.ShowCurrent(1) > 0.0);
+		if (second)
+		{
+			CHECK(second->DynamicBrakeRatio() == 0.0);
+		}
+	}
+}
+
+TEST_CASE("EM10 - AI waits for both selectors and retries a missed step")
+{
+	for (int const desk : {1, -1})
+	{
+		for (auto const end : VehicleEnds)
+		{
+			physics::Vehicle lead{0.0, "em10", "I", desk};
+			physics::Vehicle second{0.0, "em10", "II", 0};
+			powerUp(lead);
+			powerUp(second);
+			connectEM10(lead, second, end);
+			lead.ConverterSwitch(true);
+			lead.ConverterCheck(4.0);
+			second.ConverterCheck(4.0);
+			step(lead, 1.0);
+			step(second, 1.0);
+			second.SetSpeedForTest(3.0);
+			CHECK_FALSE(em10_driver::Prepare(lead, -desk));
+			CHECK_FALSE(em10_driver::IncreasePower(lead));
+			second.SetSpeedForTest(0.0);
+			REQUIRE(em10_driver::Prepare(lead, -desk));
+			CHECK(lead.DirAbsolute == -desk);
+			CHECK(second.EM10Switchgear().Status().selector == -1);
+			REQUIRE(em10_driver::Prepare(lead, desk));
+			CHECK(lead.DirAbsolute == desk);
+			CHECK(second.EM10Switchgear().Status().selector == 1);
+		}
+	}
+}
+
+TEST_CASE("EM10 - AI cannot start through a local NC trip and recovers after repair")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	prepareAuxiliaries(lead);
+	prepareAuxiliaries(second);
+	connectEM10(lead, second);
+	second.SetEquipmentFaults(EquipmentFault::compressor);
+	reservoir(second, 5.0);
+	REQUIRE(lead.CompressorSwitch(true));
+	second.CompressorCheck(4.0);
+	REQUIRE(second.EM10Auxiliaries().Status().nc);
+	CHECK_FALSE(em10_driver::Prepare(lead, 1));
+	CHECK(lead.lineBreaker.IsClosed());
+	CHECK_FALSE(second.lineBreaker.IsClosed());
+	CHECK(lead.DirActive == 0);
+	CHECK_FALSE(em10_driver::IncreasePower(lead));
+	second.SetEquipmentFaults({});
+	second.LastSwitchingTime = second.CtrlDelay + 1.0;
+	CHECK_FALSE(em10_driver::Prepare(lead, 1));
+	CHECK(second.lineBreaker.IsClosed());
+	CHECK_FALSE(second.EM10Auxiliaries().Status().nc);
+	for (auto *loco : {&lead, &second})
+	{
+		loco->mainPipe.SetPressure(7.0);
+		loco->ConverterCheck(4.0);
+		step(*loco, 1.0);
+	}
+	CHECK(em10_driver::Prepare(lead, 1));
+	CHECK(em10_driver::GroupsReady(lead));
 }

@@ -16,6 +16,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "vehicle/Driver.h"
+#include "vehicle/em10driver.h"
 #include "physics/vehicle.h"
 #include "utilities/globalsimulation.h"
 #include "utilities/translation.h"
@@ -576,6 +577,10 @@ int TController::OrderDirectionChange(int newdir, physics::Vehicle *Vehicle)
 void TController::DirectionForward(bool forward)
 { // ustawienie jazdy do przodu dla true i do tyłu dla false (zależy od kabiny)
     ZeroSpeed( true ); // TODO: check if force switch is needed anymore here
+    if (aiControlled && occupied->EM10Circuit() && occupied->Vel < EU07_AI_NOMOVEMENT)
+    {
+        occupied->DynamicBrakeLevelSet(0.0);
+    }
     // HACK: make sure the master controller isn't set in position which prevents direction change
     mvControlling->SetMainCtrlPos(std::min( mvControlling->MainCtrlPos(), mvControlling->MainCtrlMaxDirChangePos() ));
 
@@ -961,8 +966,9 @@ TController::determine_consist_state() {
         p = p->Next(); // pojazd podłączony z tyłu (patrząc od czoła)
     }
     // test consist state for external events and/or weird things human user could've done
-    iEngineActive &=
-           false == IsAnyConverterOverloadRelayOpen
+    // A lost WG holding circuit needs a fresh start at NK zero.
+    iEngineActive &= (!aiControlled || !occupied->EM10Circuit() || em10_driver::GroupsReady(*occupied))
+        && false == IsAnyConverterOverloadRelayOpen
         && false == IsAnyLineBreakerOpen
         && ( false == IsAnyConverterPresent || true == IsAnyConverterEnabled )
         && ( false == IsAnyCompressorPresent || true == IsAnyCompressorEnabled )

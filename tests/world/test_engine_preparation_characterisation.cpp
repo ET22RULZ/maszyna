@@ -5,6 +5,7 @@
 #include "golden_text.h"
 #include "vehicles.h"
 #include "physics/brakes.h"
+#include "physics/components/drive.h"
 #include "world/Traction.h"
 
 #include <algorithm>
@@ -101,6 +102,7 @@ class scenario_panel
 
 	// one go of the driver: what is cued, and what comes of it
 	std::string prepare();
+	void checkEM10Start();
 	bool is_ready() const { return m_driver->iEngineActive; }
 	// the driver of the train standing with the engine as told and told to wait, before the direction is known
 	void stand(bool IsEngineOn, int Cab);
@@ -473,6 +475,65 @@ template <typename Traction_> std::string prepared_in_states(Traction_ const Kin
 }
 
 } // namespace
+
+void scenario_panel::checkEM10Start()
+{
+	auto &loco{cab()};
+	REQUIRE(loco.LoadFIZ_Text(
+	    "Param. M=72000 PWR=960 Vmax=80\n"
+	    "Wheels: D=1.1 Axle=BoBo\n"
+	    "Power: EnginePower=CurrentCollector CollectorsNo=2 MaxVoltage=4000 MinV=2000\n"
+	    "Light: LMaxVoltage=110\n"
+	    "Engine: EngineType=ElectricSeriesMotor DCControl=Thyristor Volt=3000 Trans=16:71\n"
+	    "Cntrl. MCPN=14 SCPN=0 LineContactorsInterlock=MotorBlowers MotorBlowersStart=Manual\n"));
+	REQUIRE(loco.CheckLocomotiveParameters(false, 1));
+	m_driver->mvControlling = &loco;
+	m_driver->pantographUnit = &loco;
+	m_driver->IsAnyCompressorPresent = false;
+	loco.lowVoltage.SwitchBattery(true);
+	loco.lowVoltage.SetSupply(110.0, false);
+	REQUIRE(loco.CabActivisation(true));
+	loco.pantographCircuit.SetSupplyVoltage(3000.0);
+	loco.pantographAir.SetForTest(4.7, true);
+	loco.mainPipe.SetPressure(7.0);
+	loco.LastSwitchingTime = loco.CtrlDelay + 1.0;
+	prepare();
+	CHECK_FALSE(is_ready());
+	CHECK(loco.lineBreaker.IsClosed() == m_isai);
+	CHECK(loco.DirActive == 0);
+	CHECK_FALSE(loco.EM10Switchgear().Status().armed);
+	if (!m_isai)
+	{
+		CHECK_FALSE(loco.converter.IsAllowed());
+		return;
+	}
+	// Unlike the generic cues the 405E works its own controls. Reflect
+	// what determine_consist_state() sees on the next driver update.
+	m_driver->IsAnyLineBreakerOpen = !loco.lineBreaker.IsClosed();
+	m_driver->IsAnyConverterEnabled = loco.converter.IsAllowed();
+	loco.Drive().UpdateEngineVoltage(loco, 1.0);
+	loco.TractionForce(1.0);
+	loco.MotorBlowersCheck(1.0);
+	loco.ConverterCheck(2.9);
+	prepare();
+	CHECK_FALSE(is_ready());
+	CHECK(loco.DirActive == 0);
+	loco.ConverterCheck(0.2);
+	prepare();
+	CHECK(is_ready());
+	CHECK(loco.EM10Switchgear().Status().armed);
+	CHECK(loco.EM10Switchgear().Status().selector == 1);
+	CHECK(loco.MainCtrlPos() == 0);
+}
+
+TEST_CASE("EM10 - only the AI operates WS and WG before selecting direction")
+{
+	for (bool const ai : {true, false})
+	{
+		scenario_panel panel{traction::electric, false, ai};
+		panel.checkEM10Start();
+	}
+}
 
 TEST_CASE("the driver prepares a train in each of its states as it did")
 {

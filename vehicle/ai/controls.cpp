@@ -16,6 +16,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "vehicle/Driver.h"
+#include "vehicle/em10driver.h"
 #include "physics/vehicle.h"
 #include "utilities/translation.h"
 #include "utilities/Logs.h"
@@ -217,6 +218,11 @@ bool TController::brakesAsLightEngine() const
 
 bool TController::IncBrake()
 { // zwiększenie hamowania
+    if (aiControlled && occupied->EM10Circuit() && !ForcePNBrake && AccDesired < 0.0 && AccDesired >= -1.5 &&
+        BrakeCtrlPosition <= 0.0 && em10_driver::IncreaseBrake(*occupied, iVehicles))
+    {
+        return true;
+    }
     auto OK { false };
     switch( auto const bs {
                 BrakeSystem == TBrakeSystem::ElectroPneumatic && ForcePNBrake ?
@@ -369,6 +375,10 @@ bool TController::IncBrakeEIM()
 
 // zmniejszenie siły hamowania
 bool TController::DecBrake() {
+    if (aiControlled && occupied->EM10Circuit() && em10_driver::DecreaseBrake(*occupied))
+    {
+        return true;
+    }
 
     auto OK { false };
     switch( auto const bs {
@@ -549,6 +559,10 @@ bool TController::IncSpeed()
         if( pantographUnit->EnginePowerSource.SourceType == TPowerSource::CurrentCollector && runsWithoutCurrent() ) {
             // jazda bezprądowa: ustawiana eventami, z poziomu toru albo przed odcinkiem
             return false;
+        }
+        if (occupied->EM10Circuit())
+        {
+            return (Ready || drivingFlags.press) && !IsAnyMotorOverloadRelayOpen && em10_driver::IncreasePower(*occupied);
         }
         // TODO: move all fVoltage assignments to a single, more generic place
         if( mvControlling->EnginePowerSource.SourceType == TPowerSource::Accumulator ) {
