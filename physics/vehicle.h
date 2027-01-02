@@ -46,6 +46,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/wheelsetadhesion.h"
 #include "physics/components/dieselgenerator.h"
 #include "physics/components/dieselelectricmaincircuit.h"
+#include "physics/components/em10/auxiliaries.h"
 #include "physics/components/em10/tractioncircuit.h"
 #include "physics/components/em10/switchgear.h"
 #include "physics/components/em10/speedregulator.h"
@@ -1424,6 +1425,8 @@ class Vehicle
 	em10::Switchgear const &EM10Switchgear() const { return em10Switchgear; }
 	em10::RheostaticBrake const &EM10Brake() const { return em10Brake; }
 	Vehicle const *EM10Partner() const;
+	em10::Auxiliaries const &EM10Auxiliaries() const { return em10Auxiliaries; }
+	double EM10ControlVoltage() const;
 	bool SetEM10GroupContactors(bool close);
 	bool SelectEM10Paw(em10::Switchgear::Paw position);
 	bool ToggleEM10Disconnector(VehicleEnd end);
@@ -2298,6 +2301,8 @@ class Vehicle
 	void syncEM10Blowers();
 	bool tripEM10Protection(em10::TractionCircuit::Inputs const &inputs, double charging);
 	bool resetEM10Protection(int relays);
+	bool em10ControlPowered() const;
+	em10::Auxiliaries em10Auxiliaries;
 	em10::Switchgear em10Switchgear;
 	em10::SpeedRegulator em10Regulator;
 	em10::RheostaticBrake em10Brake;

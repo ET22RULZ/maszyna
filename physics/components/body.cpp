@@ -694,7 +694,16 @@ void physics::Vehicle::compute_movement_(double const Deltatime)
 	PowerCouplersCheck(Deltatime, Coupling::power110v);
 	PowerCouplersCheck(Deltatime, Coupling::power24v);
 
-	lowVoltage.SetSupply(std::max(PowerCircuits[0].first, GetTrainsetVoltage(Coupling::power24v)), PowerCircuits[1].first > 0 || GetTrainsetVoltage(Coupling::power110v) > 0);
+	if (em10Circuit && lowVoltage.config.nominalBatteryVoltage > 0.0)
+	{
+		// The battery and MP feed one local control bus. Keep the
+		// converter indication separate so BA cannot charge itself.
+		lowVoltage.SetSupply(EM10ControlVoltage(), converter.IsRunning());
+	}
+	else
+	{
+		lowVoltage.SetSupply(std::max(PowerCircuits[0].first, GetTrainsetVoltage(Coupling::power24v)), PowerCircuits[1].first > 0 || GetTrainsetVoltage(Coupling::power110v) > 0);
+	}
 }
 
 // *************************************************************************************************
@@ -1554,7 +1563,7 @@ void physics::Vehicle::SetEquipmentFaults(EquipmentFaultSet const Faults)
 {
 	if (Faults.HasAll(EquipmentFault::differentialRelay)) // różnicówka nie robi nic
 	{
-		MainSwitch(false);
+		MainSwitch(false, em10Circuit ? range_t::local : range_t::consist);
 		FuseOff();
 	}
 	// the faults of the control and of the camshaft hold the start, or the steps of the controller, by delays that never
@@ -1571,11 +1580,14 @@ void physics::Vehicle::SetEquipmentFaults(EquipmentFaultSet const Faults)
 	{
 		initialCtrlDelay -= faultoffset;
 	}
-	if (Faults.HasAll(EquipmentFault::converter) && converter.config.start != start_t::disabled) // blokada przetwornicy
+	if (!em10Circuit && Faults.HasAll(EquipmentFault::converter) && converter.config.start != start_t::disabled) // blokada przetwornicy
 	{
 		converter.Overload();
 	}
-	air.compressor.SetFault(Faults.HasAll(EquipmentFault::compressor)); // blokada sprezarki
+	if (!em10Circuit)
+	{
+		air.compressor.SetFault(Faults.HasAll(EquipmentFault::compressor)); // blokada sprezarki
+	}
 	if (Faults.HasAll(EquipmentFault::camshaft)) // blokada wału
 	{
 		if (CtrlDelay < faultthreshold)

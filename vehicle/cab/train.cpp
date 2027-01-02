@@ -338,9 +338,21 @@ std::shared_ptr<dictionary_source> TTrain::GetTrainState(dictionary_source const
 		dict->insert("em10_pn2", gear.pn[1]); // LU6
 		dict->insert("em10_nul", gear.nul);
 		auto const *second{controlled->CabMaster() ? controlled->EM10Partner() : nullptr};
-		auto const remoteTrip{second && second->EM10Switchgear().Overload()};
+		auto const &aux{controlled->EM10Auxiliaries()};
+		auto const localTrip{controlled->EM10Switchgear().Overload() || controlled->converter.IsOverloaded() || aux.Status().nc};
+		auto const remoteTrip{second && (second->EM10Switchgear().Overload() || second->converter.IsOverloaded() || second->EM10Auxiliaries().Status().nc)};
+		dict->insert("em10_ws1", controlled->lineBreaker.IsClosed());
+		dict->insert("em10_ws2", second && second->lineBreaker.IsClosed());
+		dict->insert("em10_control_voltage", controlled->EM10ControlVoltage());
+		dict->insert("em10_ptp", aux.StartingConverter());
+		dict->insert("em10_srp", aux.ResistorBypassed());
+		dict->insert("em10_ptc", aux.StartingCompressor());
+		dict->insert("em10_np", controlled->converter.IsOverloaded());
+		dict->insert("em10_nc", aux.Status().nc);
+		dict->insert("em10_remote_np", second && second->converter.IsOverloaded());
+		dict->insert("em10_remote_nc", second && second->EM10Auxiliaries().Status().nc);
 		dict->insert("em10_multiple", second != nullptr);
-		dict->insert("em10_l12", controlled->EM10Switchgear().Overload() || remoteTrip);
+		dict->insert("em10_l12", localTrip || remoteTrip);
 		dict->insert("em10_l13", remoteTrip);
 		dict->insert("em10_remote_pn1", second && second->EM10Switchgear().Status().pn[0]);
 		dict->insert("em10_remote_pn2", second && second->EM10Switchgear().Status().pn[1]);

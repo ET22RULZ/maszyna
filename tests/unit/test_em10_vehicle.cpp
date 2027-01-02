@@ -15,6 +15,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/drive.h"
 #include "physics/vehicle.h"
 #include "simulation/simulationsnapshot.h"
+#include "vehicle/enginestart.h"
 
 #include <cmath>
 
@@ -62,6 +63,7 @@ test::definition em10Fixture()
 	fixture.remove("RList").remove("MotorParamTable0").remove("Circuit");
 	fixture.set("Engine", "DCControl", "Thyristor").set("Engine", "Trans", "16:71").set("Engine", "Volt", 3000);
 	fixture.set("Wheels", "D", 1.1).set("Cntrl", "MCPN", 14).set("Cntrl", "SCPN", 0);
+	fixture.set("Brake", "MinCP", 7.0).set("Brake", "MaxCP", 8.0);
 	return fixture;
 }
 } // namespace
@@ -1715,6 +1717,9 @@ TEST_CASE("EM10 - a pair starts and accelerates together on a 3 kV track")
 	auto &lead{train.add(fixture, 1).physics()};
 	auto const jumper{Coupling::coupler | Coupling::brakeHose | Coupling::mainHose | Coupling::control};
 	auto &second{train.add(fixture, 0, jumper).physics()};
+	// WDSP and the three-way cock are local on locomotive II.
+	second.pantographAir.ConnectToMainReservoir(false);
+	second.pantographAir.SwitchCompressor(true);
 	auto const driver{test::driving(train)};
 	test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "EM10 pair"};
 	REQUIRE(test::start_up(driver, dry));
@@ -1765,4 +1770,274 @@ TEST_CASE("EM10 - a blocked reverser on II cannot produce traction in the wrong 
 	CHECK(second.DirAbsolute == -1);
 	REQUIRE(lead.IncMainCtrl(7));
 	CHECK(step(second, 3.0) < 0.0);
+}
+
+namespace
+{
+void prepareAuxiliaries(physics::Vehicle &v)
+{
+	auto text{definition("DCControl=Thyristor")};
+	text.insert(text.find(" MaxVoltage="), " CollectorsNo=2");
+	text += "Light: LMaxVoltage=110\nBrake: Vv=1 MinCP=7 MaxCP=8 CompressorSpeed=0.01\n";
+	REQUIRE(v.LoadFIZ_Text(text));
+	REQUIRE(v.CheckLocomotiveParameters(false, 1));
+	v.CabActive = 1;
+	v.lowVoltage.SwitchBattery(true);
+	v.lowVoltage.SetSupply(110.0, false);
+	v.pantographAir.SetForTest(4.7, true);
+	v.pantographCircuit.SetSupplyVoltage(3000.0);
+	v.LastSwitchingTime = v.CtrlDelay + 1.0;
+	REQUIRE(v.MainSwitch(true, range_t::local));
+	v.LastSwitchingTime = v.CtrlDelay + 1.0;
+}
+
+void reservoir(physics::Vehicle &v, double const pressure)
+{
+	v.air.Fill(pressure * v.air.config.mainReservoirVolume);
+	v.air.UpdatePressure();
+}
+} // namespace
+
+TEST_CASE("EM10 - BA carries the control circuit through MP run-up, PTP releases before SRP closes")
+{
+	physics::Vehicle v{0.0, "em10", "I", 1};
+	prepareAuxiliaries(v);
+	auto const &aux{v.EM10Auxiliaries()};
+	v.lowVoltage.DrainBattery(16.0);
+	REQUIRE(v.ConverterSwitch(true));
+	v.ConverterCheck(2.5);
+	CHECK(aux.StartingConverter());
+	CHECK_FALSE(v.converter.IsRunning());
+	CHECK(v.EM10ControlVoltage() == 94.0);
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	v.ConverterCheck(2.0);
+	CHECK(aux.ResistorBypassed());
+	v.SnapshotLoad(saved);
+	CHECK(aux.StartingConverter());
+	v.ConverterCheck(0.5);
+	CHECK_FALSE(aux.StartingConverter());
+	CHECK(v.converter.IsRunning());
+	CHECK(v.EM10ControlVoltage() == 110.0);
+	CHECK_FALSE(aux.ResistorBypassed());
+	v.ConverterCheck(1.0);
+	CHECK(aux.ResistorBypassed());
+	REQUIRE(v.ConverterSwitch(false));
+	v.ConverterCheck(0.01);
+	CHECK_FALSE(aux.ResistorBypassed());
+	CHECK(v.EM10ControlVoltage() == doctest::Approx(94.0));
+	CHECK(v.lineBreaker.IsClosed());
+	REQUIRE(v.ConverterSwitch(true));
+	v.ConverterCheck(1.0);
+	CHECK_FALSE(v.converter.IsRunning());
+	REQUIRE(v.MainSwitch(false));
+	CHECK(aux.Status().converterTime == 0.0);
+}
+
+TEST_CASE("EM10 - loss of both 110 V sources opens WS and inhibits pickup")
+{
+	physics::Vehicle v{0.0, "em10", "I", 1};
+	prepareAuxiliaries(v);
+	REQUIRE(v.ConverterSwitch(true));
+	v.ConverterCheck(4.0);
+	REQUIRE(v.lowVoltage.SwitchBattery(false));
+	v.ConverterCheck(0.01);
+	CHECK(v.EM10ControlVoltage() == 110.0);
+	CHECK(v.lineBreaker.IsClosed());
+	REQUIRE(v.ConverterSwitch(false));
+	v.ConverterCheck(0.01);
+	CHECK(v.EM10ControlVoltage() == 0.0);
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	v.LastSwitchingTime = v.CtrlDelay + 1.0;
+	CHECK_FALSE(v.MainSwitch(true));
+	REQUIRE(v.lowVoltage.SwitchBattery(true));
+	CHECK(v.MainSwitch(true));
+}
+
+TEST_CASE("EM10 - MC uses the main circuit and its local PCC independently of MP")
+{
+	physics::Vehicle v{0.0, "em10", "I", 1};
+	prepareAuxiliaries(v);
+	REQUIRE_FALSE(v.converter.IsRunning());
+	REQUIRE(v.CompressorSwitch(true));
+	reservoir(v, 7.5);
+	v.CompressorCheck(0.01);
+	CHECK_FALSE(v.air.compressor.IsRunning());
+	reservoir(v, 6.9);
+	v.CompressorCheck(1.0);
+	CHECK(v.air.compressor.IsRunning());
+	CHECK(v.EM10Auxiliaries().StartingCompressor());
+	CHECK(v.air.CompressedVolume() > 6.9);
+	reservoir(v, 7.5);
+	v.CompressorCheck(3.0);
+	CHECK(v.air.compressor.IsRunning());
+	CHECK_FALSE(v.EM10Auxiliaries().StartingCompressor());
+	reservoir(v, 8.1);
+	v.CompressorCheck(0.01);
+	CHECK_FALSE(v.air.compressor.IsRunning());
+	v.LastSwitchingTime = v.CtrlDelay + 1.0;
+	reservoir(v, 7.5);
+	v.CompressorCheck(0.01);
+	CHECK_FALSE(v.air.compressor.IsRunning());
+	reservoir(v, 6.9);
+	v.CompressorCheck(0.01);
+	CHECK(v.air.compressor.IsRunning());
+	REQUIRE(v.MainSwitch(false));
+	CHECK_FALSE(v.air.compressor.IsRunning());
+}
+
+TEST_CASE("EM10 - WDSP remains selected across the auxiliary pressure switch cycle")
+{
+	physics::Vehicle v{0.0, "em10", "I", 1};
+	prepareAuxiliaries(v);
+	auto &air{v.pantographAir};
+	air.ConnectToMainReservoir(false);
+	air.Empty();
+	air.SwitchCompressor(true);
+	physics::PantographAirSupply supply;
+	supply.collectors = true;
+	supply.lowVoltage = true;
+	supply.minPressure = 3.5;
+	supply.maxPressure = 5.0;
+	air.Update(supply, 0.01);
+	REQUIRE(air.IsCompressorRunning());
+	for (int i = 0; i < 400 && air.IsCompressorRunning(); ++i)
+	{
+		air.Update(supply, 1.0);
+	}
+	CHECK_FALSE(air.IsCompressorRunning());
+	CHECK(air.Pressure() > 4.5);
+	CHECK(air.IsPressureSwitchPrimed());
+	air.SetForTest(4.0, true);
+	air.Update(supply, 0.01);
+	CHECK_FALSE(air.IsCompressorRunning());
+	air.Empty();
+	air.Update(supply, 0.01);
+	CHECK(air.IsCompressorRunning());
+	supply.lowVoltage = false;
+	air.Update(supply, 0.01);
+	CHECK_FALSE(air.IsCompressorRunning());
+	air.SwitchCompressor(false);
+	supply.lowVoltage = true;
+	air.Update(supply, 0.01);
+	CHECK_FALSE(air.IsCompressorRunning());
+}
+
+TEST_CASE("EM10 - WS I and WS II use separate cab buttons and local PCPA interlocks")
+{
+	for (auto const end : VehicleEnds)
+	{
+		physics::Vehicle lead{0.0, "em10", "I", 1};
+		physics::Vehicle second{0.0, "em10", "II", 0};
+		prepareAuxiliaries(lead);
+		prepareAuxiliaries(second);
+		connectEM10(lead, second, end);
+		REQUIRE(lead.MainSwitchRange() == range_t::local);
+		REQUIRE(lead.MainSwitch(false, lead.MainSwitchRange()));
+		CHECK(second.lineBreaker.IsClosed());
+		REQUIRE(engine_start::engine(lead, lead, 2) == &second);
+		REQUIRE(engine_start::engine(lead, lead, 3) == nullptr);
+		REQUIRE(engine_start::remote_switch::open(second));
+		lead.LastSwitchingTime = lead.CtrlDelay + 1.0;
+		REQUIRE(lead.MainSwitch(true, lead.MainSwitchRange()));
+		CHECK_FALSE(second.lineBreaker.IsClosed());
+		second.LastSwitchingTime = second.CtrlDelay + 1.0;
+		engine_start::remote_switch button;
+		second.pantographAir.SetForTest(3.4, false);
+		button.update(&second, true, false, 1.0, true);
+		button.update(&second, false, false, 0.01, true);
+		CHECK_FALSE(second.lineBreaker.IsClosed());
+		second.pantographAir.SetForTest(4.6, false);
+		second.PantPressureSwitchCheck();
+		button.update(&second, true, false, second.InitialCtrlDelay() + 0.1, true);
+		CHECK_FALSE(second.lineBreaker.IsClosed());
+		button.update(&second, false, false, 0.01, true);
+		CHECK(second.lineBreaker.IsClosed());
+		second.EnginePowerSource.CollectorParameters.MinV = 0.0; // PCPA acts even without undervoltage protection
+		second.pantographAir.SetForTest(3.4, true);
+		second.PantPressureSwitchCheck();
+		CHECK_FALSE(second.lineBreaker.IsClosed());
+		CHECK(lead.lineBreaker.IsClosed());
+	}
+}
+
+TEST_CASE("EM10 - remote NP and NC act only after start and trip only the affected locomotive")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	prepareAuxiliaries(lead);
+	prepareAuxiliaries(second);
+	connectEM10(lead, second);
+	SUBCASE("NP")
+	{
+		second.SetEquipmentFaults(EquipmentFault::converter);
+		REQUIRE(lead.ConverterSwitch(true));
+		second.ConverterCheck(2.9);
+		CHECK(second.lineBreaker.IsClosed());
+		second.ConverterCheck(0.2);
+		CHECK(second.converter.IsOverloaded());
+		REQUIRE(lead.ConverterSwitch(false));
+	}
+	SUBCASE("NC")
+	{
+		second.SetEquipmentFaults(EquipmentFault::compressor);
+		reservoir(second, 5.0);
+		REQUIRE(lead.CompressorSwitch(true));
+		second.CompressorCheck(3.9);
+		CHECK(second.lineBreaker.IsClosed());
+		second.CompressorCheck(0.2);
+		CHECK(second.EM10Auxiliaries().Status().nc);
+		REQUIRE(lead.CompressorSwitch(false));
+	}
+	CHECK(lead.lineBreaker.IsClosed());
+	CHECK_FALSE(second.lineBreaker.IsClosed());
+	CHECK_FALSE(second.RelayReset(relay_t::primaryconverteroverload, range_t::local));
+	second.LastSwitchingTime = second.CtrlDelay + 1.0;
+	CHECK_FALSE(second.MainSwitch(true, range_t::local));
+	second.SetEquipmentFaults({});
+	REQUIRE(second.RelayReset(relay_t::primaryconverteroverload, range_t::local));
+	CHECK(second.MainSwitch(true, range_t::local));
+}
+
+TEST_CASE("EM10 - a corrupt auxiliary timer cannot restore a live circuit")
+{
+	physics::Vehicle v{0.0, "em10", "I", 1};
+	prepareAuxiliaries(v);
+	REQUIRE(v.ConverterSwitch(true));
+	v.ConverterCheck(4.0);
+	REQUIRE(v.converter.IsRunning());
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	saved.set_numbers("em10aux", std::array{5.0, 0.0, 0.0});
+	v.SnapshotLoad(saved);
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	CHECK_FALSE(v.converter.IsRunning());
+	CHECK(v.EM10Auxiliaries().Status().nc);
+}
+
+TEST_CASE("EM10 - loading a snapshot preserves the remaining PTC delay and a latched NC")
+{
+	physics::Vehicle v{0.0, "em10", "I", 1};
+	prepareAuxiliaries(v);
+	reservoir(v, 5.0);
+	REQUIRE(v.CompressorSwitch(true));
+	v.CompressorCheck(3.0);
+	simulation::snapshot::record starting;
+	v.SnapshotSave(starting);
+	v.CompressorCheck(2.0);
+	REQUIRE_FALSE(v.EM10Auxiliaries().StartingCompressor());
+	v.SnapshotLoad(starting);
+	v.SetEquipmentFaults(EquipmentFault::compressor);
+	v.CompressorCheck(0.9);
+	CHECK(v.lineBreaker.IsClosed());
+	v.CompressorCheck(0.2);
+	REQUIRE(v.EM10Auxiliaries().Status().nc);
+	simulation::snapshot::record tripped;
+	v.SnapshotSave(tripped);
+	v.SnapshotLoad(starting);
+	CHECK_FALSE(v.EM10Auxiliaries().Status().nc);
+	v.SnapshotLoad(tripped);
+	CHECK(v.EM10Auxiliaries().Status().nc);
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	CHECK_FALSE(v.air.compressor.IsRunning());
 }

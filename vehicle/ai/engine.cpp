@@ -97,7 +97,8 @@ void TController::prepare_pantographs( double const Pantographpressure )
 {
     using enum driver_hint;
     // if our pantograph unit isn't a pantograph-devoid fallback
-    if( pantographUnit->pantographAir.Pressure() < Pantographpressure ) {
+    if( pantographUnit->pantographAir.Pressure() < Pantographpressure
+     || ( pantographUnit->EM10Circuit() && !pantographUnit->pantographAir.IsPressureSwitchPrimed() ) ) {
         pump_pantograph_air();
     }
     else {

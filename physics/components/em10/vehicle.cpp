@@ -104,6 +104,16 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 		ErrorLog("FilterCapacitance must be positive in farads");
 		return false;
 	}
+	// 405E III N 3.4 and 4.5. The two WS buttons are independent.
+	// MC runs from 3 kV. PTC masks NC during starting, it does not
+	// delay delivery of air. The pressure settings still come from Brake.
+	lineBreaker.config.jointStart = false;
+	air.compressor.config.supply = CompressorSupply::mainCircuit;
+	air.compressor.config.startDelay = 0.0;
+	converter.config.startDelay = 0.0;
+	converter.config.overloadRelayStart = start_t::manual;
+	converter.config.overloadRelayOffWithLineBreaker = false;
+	pantographAir.config.separateGovernor = true;
 	// NK and NV replace the optional cruise control used by other drives.
 	speedCtrl = false;
 	SpeedCtrlUnit.BrakeIntervention = false;
@@ -115,6 +125,23 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 	brakes.electrodynamic.controllerPositions = em10::RheostaticBrake::positions;
 	em10Circuit.emplace().config = config;
 	return true;
+}
+
+double physics::Vehicle::EM10ControlVoltage() const
+{
+	if (converter.IsRunning() && lineBreaker.IsClosed())
+	{
+		return em10::Auxiliaries::ratedVoltage;
+	}
+	return lowVoltage.IsBatteryOn() ? lowVoltage.BatteryVoltage() : 0.0;
+}
+
+bool physics::Vehicle::em10ControlPowered() const
+{
+	// A traction-only definition can omit the battery. With a battery,
+	// use the same release threshold as LowVoltageSupply::DrainBattery.
+	auto const rated{lowVoltage.config.nominalBatteryVoltage};
+	return rated <= 0.0 || EM10ControlVoltage() >= rated / 1.57;
 }
 
 bool physics::Vehicle::SelectEM10Paw(em10::Switchgear::Paw const position)
@@ -222,7 +249,7 @@ bool physics::Vehicle::setEM10GroupsLocal(bool const close)
 		return false;
 	}
 	// WG closes at NK and NJH zero, before a direction has been set.
-	auto const permitted{CabActive != 0 && DirActive == 0 && MainCtrlPos() == 0 && DynamicBrakeRatio() == 0.0 && lineBreaker.IsClosed() &&
+	auto const permitted{em10ControlPowered() && CabActive != 0 && DirActive == 0 && MainCtrlPos() == 0 && DynamicBrakeRatio() == 0.0 && lineBreaker.IsClosed() &&
 	                     !FuseFlag && !equipmentFaults.HasAll(EquipmentFault::control) && !lineContactors.IsForcedOpen() && LineContactorsInterlockReleased()};
 	if (!em10Switchgear.SetGroups(close, permitted))
 	{

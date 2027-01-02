@@ -576,6 +576,13 @@ of `Engine:` set the same number, so the later one counts. Without a source in `
 `LoadFIZ_Engine()`. `EngineType` is `ElectricSeriesMotor`, `ElectricInductionMotor`, `DieselEngine`, `DieselElectric` (or
 `DumbDE`), `WheelsDriven`, `Dumb`, `SteamEngine` or `Main`. Without a known word the vehicle has no drive.
 
+With `DCControl=Thyristor`, the [EM10 auxiliary circuits](em10-physics.md#auxiliary-circuits-and-line-breakers)
+use separate line breaker buttons, a main-circuit compressor and manual
+overload reset. These override `JointEngineStart`, `CompressorPower`,
+`ConverterOverloadRelayStart` and `ConverterOverloadWhenMainIsOff`.
+The drive also supplies its own timing in place of `ConverterStartDelay`
+and `CompressorStartDelay`.
+
 ### All drives
 
 | Key | Default | Meaning |

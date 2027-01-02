@@ -252,6 +252,9 @@ isDeviceOff( physics::basic_device const &device ) {
 bool
 isPantographPressureSufficient( CueContext const &cue, float ) {
 
+    if (cue.pantographUnit->EM10Circuit()) {
+        return cue.pantographUnit->pantographAir.IsPressureSwitchPrimed();
+    }
     auto required{4.2};
     if (cue.driver.is_emu()) {
         required = (cue.pantographUnit->pantographAir.IsPressureLockActive() ? 4.6 : 2.6);

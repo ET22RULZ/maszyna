@@ -76,6 +76,7 @@ class PantographAir
 	struct Config
 	{
 		start_t compressorStart{start_t::manual}; // PantCompressorStart
+		bool separateGovernor{false}; // 405E, separate compressor and WS pressure switches
 		int compressorPower{0}; // SmallCompressorPower
 		bool autoValve{false}; // the kind of the valve of the small compressor fitted
 	};
@@ -96,7 +97,16 @@ class PantographAir
 
 	// the small compressor
 	bool IsCompressorRunning() const { return compressorRunning; }
-	void SwitchCompressor(bool const State) { compressorRunning = State; }
+	void SwitchCompressor(bool const State)
+	{
+		if (config.separateGovernor)
+		{
+			compressorRequested = State;
+			compressorRunning &= State;
+			return;
+		}
+		compressorRunning = State;
+	}
 	// the three-way cock: to the main reservoir, or to the small compressor
 	bool IsConnectedToMainReservoir() const { return connectedToMainReservoir; }
 	void ConnectToMainReservoir(bool const State) { connectedToMainReservoir = State; }
@@ -111,7 +121,15 @@ class PantographAir
 	bool Update(PantographAirSupply const &Supply, double const dt)
 	{
 		// automatic start if the pressure is too low
-		compressorRunning |= pressure < 4.2 && Supply.anyPantographActive && (config.compressorStart == start_t::automatic || config.compressorStart == start_t::manualwithautofallback);
+		auto const automatic{Supply.anyPantographActive && (config.compressorStart == start_t::automatic || config.compressorStart == start_t::manualwithautofallback)};
+		if (config.separateGovernor)
+		{
+			compressorRunning = (compressorRequested || automatic) && (pressure < 3.5 || compressorRunning);
+		}
+		else
+		{
+			compressorRunning |= pressure < 4.2 && automatic;
+		}
 		compressorRunning &= Supply.lowVoltage;
 
 		if (false == Supply.collectors)
@@ -173,7 +191,7 @@ class PantographAir
 			pressureSwitchActive = false;
 			return true;
 		}
-		if (pressure >= 4.6)
+		if (config.separateGovernor ? pressure > 4.5 : pressure >= 4.6)
 		{
 			// NOTE: we require active low power source to prime the pressure switch
 			// this is a work-around for potential isssues caused by the switch activating on otherwise idle vehicles, but should check whether it's accurate
@@ -184,7 +202,7 @@ class PantographAir
 				// turn off the subsystems lock
 				pressureLockActive = false;
 			}
-			if (pressure >= 4.8)
+			if (config.separateGovernor || pressure >= 4.8)
 			{
 				// Winger - the small compressor turns off by itself
 				// GE#612: governor lock, disables usage until pressure drop below 3.8 (should really make compressor object we could reuse)
@@ -210,10 +228,11 @@ class PantographAir
 		bool connectedToMainReservoir{true};
 		bool pressureSwitchActive{false};
 		bool pressureLockActive{false};
+		bool compressorRequested{false};
 	};
 	Snapshot TakeSnapshot() const
 	{
-		return {volume, pressure, compressorRunning, connectedToMainReservoir, pressureSwitchActive, pressureLockActive};
+		return {volume, pressure, compressorRunning, connectedToMainReservoir, pressureSwitchActive, pressureLockActive, compressorRequested};
 	}
 	void RestoreSnapshot(Snapshot const &State)
 	{
@@ -223,9 +242,11 @@ class PantographAir
 		connectedToMainReservoir = State.connectedToMainReservoir;
 		pressureSwitchActive = State.pressureSwitchActive;
 		pressureLockActive = State.pressureLockActive;
+		compressorRequested = State.compressorRequested;
 	}
 
   private:
+	bool compressorRequested{false};
 	double volume{0.48}; // so that the raised pantographs drop soon with the compressor off
 	double pressure{0.0};
 	bool compressorRunning{false};

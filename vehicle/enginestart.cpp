@@ -55,6 +55,17 @@ physics::Vehicle *engine(physics::Vehicle const &Occupied, physics::Vehicle &Con
 	if (Number == 1) {
 		return &Controlled;
 	}
+	if (Controlled.EM10Circuit())
+	{
+		// WS II is wired only to the 405E paired with the active desk.
+		if (Number != 2 || !Controlled.CabMaster())
+		{
+			return nullptr;
+		}
+		auto const behind{Controlled.CabActive > 0 ? VehicleEnd::rear : VehicleEnd::front};
+		auto *second{Controlled.Couplers[behind].Connected};
+		return second == Controlled.EM10Partner() ? second : nullptr;
+	}
 	// the cab's own vehicle is the first one
 	auto others{Number - 1};
 	// behind the cab is the rear end of a vehicle driven from its front cab, and the other way round

@@ -359,7 +359,7 @@ void physics::Vehicle::MotorBlowersCheck(double const Timestep)
 	{
 		auto const &front{MotorBlowers[VehicleEnd::front]};
 		auto const &rear{MotorBlowers[VehicleEnd::rear]};
-		auto const supply{MainCircuitPowered() && MotorBlowerPowerIsAvailable(front) && front.start_type != start_t::disabled};
+		auto const supply{em10ControlPowered() && MainCircuitPowered() && MotorBlowerPowerIsAvailable(front) && front.start_type != start_t::disabled};
 		auto const start{front.start_type != start_t::manual || front.is_enabled || rear.is_enabled};
 		em10Switchgear.UpdateFans(Timestep, supply, start, front.is_disabled || rear.is_disabled);
 		syncEM10Blowers();
@@ -1751,6 +1751,11 @@ bool physics::Vehicle::RelayReset(int const Relays, range_t const Notify)
 	if (em10Circuit && lowvoltagepower)
 	{
 		reset = resetEM10Protection(Relays);
+		if (TestFlag(Relays, relay_t::primaryconverteroverload) && !lineBreaker.IsClosed() && !air.compressor.IsAllowed() &&
+		    !equipmentFaults.HasAll(EquipmentFault::compressor))
+		{
+			reset |= em10Auxiliaries.ResetCompressor();
+		}
 	}
 
 	if (TestFlag(Relays, relay_t::maincircuitground) && (EngineType == TEngineType::ElectricSeriesMotor || EngineType == TEngineType::DieselElectric) &&
@@ -1770,7 +1775,7 @@ bool physics::Vehicle::RelayReset(int const Relays, range_t const Notify)
 		FuseFlag &= !lowvoltagepower;
 	}
 
-	if (TestFlag(Relays, relay_t::primaryconverteroverload) && converter.config.overloadRelayStart == start_t::manual
+	if (TestFlag(Relays, relay_t::primaryconverteroverload) && (!em10Circuit || !equipmentFaults.HasAll(EquipmentFault::converter)) && converter.config.overloadRelayStart == start_t::manual
 		    && false == converter.IsAllowed())
 	{
 		// NOTE: false means the relay is operational

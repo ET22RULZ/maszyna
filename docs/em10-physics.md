@@ -5,13 +5,15 @@
 The EM10 traction and rheostatic brake model runs in `physics::Vehicle` when the `Engine:` section
 selects `DCControl=Thyristor`. Ordinary series motors keep the resistor drive.
 The following fragment illustrates the keys to merge into a test vehicle.
-It omits brakes, auxiliaries, protection settings and cab data.
+Keep the remaining brake, reservoir, compressor capacity, protection and cab data of the test vehicle.
 
 ```text
 Wheels: D=1.1 Axle=BoBo AdhesionModel=Polach
-Power: EnginePower=CurrentCollector
+Power: EnginePower=CurrentCollector CollectorsNo=2 MinPress=3.5 MaxPress=5
+Light: LMaxVoltage=110
+Brake: MinCP=7 MaxCP=8 CompressorPower=Main
 Engine: EngineType=ElectricSeriesMotor DCControl=Thyristor Volt=3000 Trans=16:71
-Cntrl. MCPN=14 SCPN=0 EIMCtrlType=0 LineContactorsInterlock=MotorBlowers MotorBlowersStart=Manual
+Cntrl. MCPN=14 SCPN=0 EIMCtrlType=0 LineContactorsInterlock=MotorBlowers MotorBlowersStart=Manual ConverterStart=Manual CompressorStart=Manual PantCompressorStart=Manual
 ```
 
 Set a positive `PWR` in `Param.` before `Power:` and keep the vehicle's
@@ -31,7 +33,11 @@ It must be finite and non-negative.
 
 ## Starting and selecting groups
 
-1. Activate the desk and supply. Return NJH and NK to zero before closing WS.
+1. Switch on BA and activate the desk. With low control air pressure,
+   isolate the small reservoir from the empty main pipe and run WDSP
+   until PCPA picks up. Raise the pantograph. Return NJH and NK to zero
+   before closing WS. Switch on WDP and WDC. Reconnect the air supply
+   once the main pipe can maintain the pressure.
 2. Start the motor blowers with DSW. Wait for parallel operation. With
    the auxiliary equipment ready and both handles still at zero, press
    `motorconnectorsclose` (WG). The group circuit holds after the button is
@@ -213,7 +219,8 @@ cable does not supply traction voltage.
    This assigns the remote role to locomotive II. The simulation uses
    cab activation and the jumper in place of separate multiple-working
    switches. Either end of II may face I.
-2. Supply both locomotives, start ventilation and press WG. The start
+2. Prepare BA and pantograph air on each locomotive. Close WS I and
+   WS II separately. Start WDP, WDC and ventilation, then press WG. The start
    and stop pulses operate both sets of blowers. The PAW setting, OS
    disconnectors, fan cutouts and SG holding circuits belong to each
    locomotive. A failed pickup requires a new WG command.
@@ -234,18 +241,58 @@ cable does not supply traction voltage.
    step. After reconnecting, activate the desk again. Snapshots record
    the remote role in `em10remote` and recompute the UPZ output on I.
 
-A converter trip opens WS on the affected locomotive. In the leading
-cab dictionary `em10_multiple` indicates a recognised partner.
-`em10_l12` reports a modelled PN or NUL trip on either locomotive and
-`em10_l13` identifies such a trip on II. Use `em10_remote_pn1`,
-`em10_remote_pn2` and `em10_remote_nul` for details. These indications
-cover only the traction protections implemented here. Separate WS
-buttons for I and II, the complete lamp circuits and individual jumper
-wire faults remain to be modelled.
+Use `linebreakerclose` and `linebreakeropen` for WS I. Use
+`linebreakercloseb` and `linebreakeropenb` for WS II (cab controls
+`mainb_on_bt:` and `mainb_off_bt:`). The second button needs a paired
+EM10 behind the active master desk. Each WS checks its own interlocks.
+The main cab button always acts locally on this drive. Scripts can still
+request a consist-wide operation explicitly through the vehicle API.
+
+In the leading cab dictionary `em10_multiple` indicates a recognised
+partner. `em10_ws1` and `em10_ws2` report the two breakers.
+`em10_l12` reports PN, NUL, NP or NC on either locomotive and
+`em10_l13` identifies such a trip on II. The detail keys for II are
+`em10_remote_pn1`, `em10_remote_pn2`, `em10_remote_nul`, `em10_remote_np`
+and `em10_remote_nc`. Individual jumper faults and complete lamp
+circuits remain outside the model.
 
 The running test uses two vehicles with 4E auxiliary equipment and brakes
 on a 3 kV track. It checks both armature ammeters at NJH 7 and both speeds
 after switching to PA with NV at 20 km/h. It is an integration check.
+
+## Auxiliary circuits and line breakers
+
+The reference is the 405E DTR, volume I, III N sections 3.2.4, 3.4,
+4.2, 4.5, 5.1–5.2, 5.5, 5.7 and 5.9–5.10. WDP and WDC use the existing
+consist commands for the functions of wires 415 and 419. Their timers,
+pressure switches, sources and protections are local.
+
+| Device | Behaviour in the simulation |
+| --- | --- |
+| BA and MP | BA feeds the control circuit during starting. Once MP regulates, it supplies 110 V and can charge BA. Losing both sources opens WS and prevents closing WS or WG. |
+| WDSP and PCPA | With WDSP selected, the small compressor cuts in below 3.5 bar and out above 4.5 bar. PCPA picks up above 4.5 bar with control power and opens WS below `MinPress` independently of the voltage relay. |
+| WDP and SSP | With WS closed and power present, MP starts through RRP. PTP releases at 3 s. PCP closes SRP to bypass RRP at 4 s. Interrupting the start clears both timers. |
+| WDC and SC | MC runs directly from 3 kV. With WDC on, PCC starts it below `MinCP` and stops it above `MaxCP`. It pumps immediately. PTC masks NC for the first 4 s of each run. |
+| NP and NC | An overload after the starting interval opens the affected WS and stops both machines on that locomotive. The other WS stays closed. |
+
+The cab dictionary provides `em10_control_voltage` in volts, `em10_ptp`
+and `em10_ptc` during starting, `em10_srp` for the bypass, and `em10_np`
+and `em10_nc` for trips. To test NP, set equipment fault `0x04` with
+WDP on. For NC use `0x08` with WDC on and pressure below cut-in.
+Clear the fault, turn off the corresponding switch and use
+`converteroverloadrelayreset` with control power available. A universal
+button assigned mask 8 also works. Close WS again with both controllers
+at zero. Snapshots store the timers and NC in `em10aux`, the WDSP
+selection in `em10wdsp` and NP in the existing converter state.
+
+The model assumes regulated output and NP protection at PTP release.
+It uses simulated overload inputs without calculating motor inrush or
+relay currents. The 3.5/4.5 bar WDSP and 7/8 bar PCC settings are
+provisional readings of the scan. Control air shares the pantograph
+reservoir. The battery uses the simulator's voltage model and its
+release threshold of nominal voltage divided by 1.57 (about 70 V).
+A traction test without `LMaxVoltage` bypasses the control voltage and
+PCPA prerequisites. Use the complete supply definition for startup tests.
 
 ## Filter and traction release
 

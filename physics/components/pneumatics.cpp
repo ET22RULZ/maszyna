@@ -647,7 +647,21 @@ void physics::Vehicle::CompressorCheck(double dt)
 	inputs.switchingDelayPassed = LastSwitchingTime > CtrlDelay;
 	inputs.engineRpmRatio = EngineRPMRatio();
 
+	if (em10Circuit)
+	{
+		// Each PCC works from its own reservoir. A stopped motor waits
+		// for cut-in even when WDC closes in the governor dead band.
+		inputs.mainCircuitPowered &= em10ControlPowered() && EnginePowerSourceVoltage() > 0.0 && !em10Auxiliaries.Status().nc;
+		inputs.coupledGovernorLock = false;
+		inputs.switchingDelayPassed &= air.MainReservoirPressure() < compressor.config.minPressure;
+	}
 	auto const step{air.Update(inputs, dt)};
+	if (em10Circuit && em10Auxiliaries.UpdateCompressor(compressor.IsRunning(), equipmentFaults.HasAll(EquipmentFault::compressor), dt))
+	{
+		MainSwitch(false, range_t::local);
+		SetFlag(soundFlag, sound::relay | sound::loud);
+		return;
+	}
 	if (step.switched)
 	{
 		if (compressor.IsRunning())

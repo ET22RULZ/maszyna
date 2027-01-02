@@ -444,6 +444,10 @@ struct physics::Vehicle::snapshot_members
 		Visit("compressor", P.compressor.running);
 		Visit("compressorlock", P.compressor.governorLock);
 		Visit("pantcompressor", P.pantographAir.compressorRunning);
+		if (V.em10Circuit)
+		{
+			Visit("em10wdsp", P.pantographAir.compressorRequested);
+		}
 		for (auto wiper{0}; wiper < Wipers::controlCount; ++wiper)
 		{
 			Visit(std::format("wipercutoff{}", wiper + 1), P.wipers.cutOff[wiper]);
@@ -724,6 +728,8 @@ struct physics::Vehicle::snapshot_members
 			Entry.set_numbers("em10pt", numbers);
 			Entry.set("em10upz", V.em10Regulator.Integral());
 			Entry.set("em10remote", V.em10Remote);
+			auto const &aux{V.em10Auxiliaries.Status()};
+			Entry.set_numbers("em10aux", std::array{aux.converterTime, aux.compressorTime, aux.nc ? 1.0 : 0.0});
 			auto const &pairs{V.em10Circuit->Branches()};
 			Entry.set_numbers("em10slip", std::array{pairs[0].slipping ? 1.0 : 0.0, pairs[1].slipping ? 1.0 : 0.0});
 			auto const &ed{V.em10Brake};
@@ -861,8 +867,34 @@ struct physics::Vehicle::snapshot_members
 			restore_em10_brake(V, Entry);
 			restore_em10(V, Entry);
 			restore_em10_switchgear(V, Entry);
+			restore_em10_auxiliaries(V, Entry);
 		}
 		apply_selective(V, Entry);
+	}
+
+	static void restore_em10_auxiliaries(Vehicle &V, snap::record const &Entry)
+	{
+		using Aux = em10::Auxiliaries;
+		if (!Entry.find("em10aux"))
+		{
+			// A running machine in an older save has completed its start.
+			V.em10Auxiliaries.Restore({V.converter.IsRunning() ? Aux::bypassTime : 0.0,
+			                          V.air.compressor.IsRunning() ? Aux::compressorTime : 0.0, false});
+			return;
+		}
+		auto const values{Entry.numbers("em10aux")};
+		if (values.size() == 3 && snap::whole_number(values[2], 0, 1) &&
+		    (V.lineBreaker.IsClosed() ? values[2] == 0.0 : values[0] == 0.0 && values[1] == 0.0) &&
+		    V.converter.IsRunning() == (values[0] >= Aux::regulatorTime) &&
+		    V.em10Auxiliaries.Restore({values[0], values[1], values[2] == 1.0}))
+		{
+			return;
+		}
+		Entry.refuse("em10aux", "invalid auxiliary run-up or NC protection state");
+		V.em10Auxiliaries.Restore({0.0, 0.0, true});
+		V.MainSwitch(false, range_t::local);
+		V.air.compressor.Stop();
+		V.converter.Update({}, 0.0);
 	}
 
 	static void restore_em10_brake(Vehicle &V, snap::record const &Entry)

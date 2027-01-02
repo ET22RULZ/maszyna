@@ -44,7 +44,7 @@ physics::PantographAirSupply physics::Vehicle::PantographAirSupplyNow() const
 {
 	PantographAirSupply supply;
 	supply.anyPantographActive = pantographs[VehicleEnd::front].is_active || pantographs[VehicleEnd::rear].is_active;
-	supply.lowVoltage = lowVoltage.IsAvailable();
+	supply.lowVoltage = em10Circuit ? em10ControlPowered() : lowVoltage.IsAvailable();
 	// tylko jeśli pantografujący
 	supply.collectors = EnginePowerSource.SourceType == TPowerSource::CurrentCollector && EnginePowerSource.CollectorParameters.CollectorsNo > 0;
 	supply.multipleUnit = trainType == train_type::emu;
@@ -75,6 +75,13 @@ void physics::Vehicle::PantPressureSwitchCheck()
 // breaker opened, unless the voltage comes from elsewhere, or the converter of a unit switched off
 void physics::Vehicle::PantPressureSwitchTrip()
 {
+	// On the 405E, PCPA interrupts the local WS holding circuit
+	// independently of the line voltage relay.
+	if (em10Circuit)
+	{
+		MainSwitch(false, range_t::local);
+		return;
+	}
 	// opuszczenie pantografów przy niskim ciśnieniu
 	if (trainType != train_type::emu)
 	{
@@ -102,9 +109,10 @@ void physics::Vehicle::UpdateBatteryVoltage(double dt)
 
 		// HACK: allow to draw power also from adjacent converter, applicable for EMUs
 		// HACK: emulate low voltage generator powered directly by the diesel engine
-		auto const converteractive{lowVoltage.Is110vAvailable() || (EngineType == DieselElectric && true == lineBreaker.IsClosed()) || (EngineType == DieselEngine && true == lineBreaker.IsClosed())};
+		auto const converteractive{em10Circuit ? converter.IsRunning() :
+		                           lowVoltage.Is110vAvailable() || (EngineType == DieselElectric && true == lineBreaker.IsClosed()) || (EngineType == DieselEngine && true == lineBreaker.IsClosed())};
 
-		if (lowVoltage.DrainBattery(BatteryDrain(dt, converteractive)) && MainSwitch(false) && EngineType != DieselEngine && EngineType != WheelsDriven)
+		if (lowVoltage.DrainBattery(BatteryDrain(dt, converteractive)) && MainSwitch(false, em10Circuit ? range_t::local : range_t::consist) && EngineType != DieselEngine && EngineType != WheelsDriven)
 			eventFlag = true; // wywalanie szybkiego z powodu zbyt niskiego napiecia
 	}
 	else
@@ -358,7 +366,7 @@ double physics::Vehicle::LocalPowerVoltage(Coupling const kind)
 	{
 		if (converter.IsRunning())
 		{
-			localvoltage = lowVoltage.config.nominalBatteryVoltage;
+			localvoltage = em10Circuit ? em10::Auxiliaries::ratedVoltage : lowVoltage.config.nominalBatteryVoltage;
 		}
 		// TBD, GE#635: reduce by current draw?
 		PowerCircuits[1].first = localvoltage;
@@ -533,7 +541,26 @@ void physics::Vehicle::ConverterCheck(double const Timestep)
 	// HACK: allow carriages to operate converter without (missing) fuse prerequisite
 	supply.highVoltage = Power > 1.0 ? MainCircuitPowered() : GetTrainsetHighVoltage() > 0.0;
 	supply.damaged = equipmentFaults.HasAll(EquipmentFault::converter);
+	if (em10Circuit)
+	{
+		// SSP is held while WDP and the local supply permit it. PTP
+		// supplies the regulator during run-up, PCP closes SRP later.
+		auto const enabled{(converter.IsAllowed() && converter.config.start != start_t::direction) || converter.config.start == start_t::automatic ||
+		                   (converter.config.start == start_t::direction && supply.directionActive)};
+		auto const powered{supply.lineBreakerClosed && supply.highVoltage && EnginePowerSourceVoltage() > 0.0 && em10ControlPowered()};
+		em10Auxiliaries.UpdateConverter(powered && enabled && converter.LocalSwitchOn() && !converter.IsOverloaded() &&
+		                                !supply.pantographPressureLock && converter.config.start != start_t::disabled, Timestep);
+		supply.highVoltage = em10Auxiliaries.Regulated();
+		if (supply.damaged && supply.highVoltage)
+		{
+			converter.Overload();
+		}
+	}
 	converter.Update(supply, Timestep);
+	if (em10Circuit && lineBreaker.IsClosed() && (!em10ControlPowered() || converter.IsOverloaded()))
+	{
+		MainSwitch(false, range_t::local);
+	}
 }
 
 // heating system status check
@@ -978,6 +1005,9 @@ void physics::Vehicle::MainSwitch_(bool const State)
 			lineBreaker.Open();
 			if (em10Circuit)
 			{
+				em10Auxiliaries.Stop();
+				converter.Update({}, 0.0);
+				air.compressor.Stop();
 				em10Switchgear.UpdateFilter(0.0, 0.0);
 				syncEM10Blowers();
 				lineContactors.Open();
@@ -1027,9 +1057,15 @@ power_coupling const *ConnectedPowerCoupling(TCoupling const &Coupler, CouplingS
 
 bool physics::Vehicle::MainSwitchCheck() const
 {
-	if (em10Circuit && (em10Switchgear.Status().nul || DirActive != 0 || em10Switchgear.Status().selector != 0 || MainCtrlPos() != 0 || DynamicBrakeRatio() > 0.0))
+	if (em10Circuit)
 	{
-		return false;
+		auto const checkAir{lowVoltage.config.nominalBatteryVoltage > 0.0 && EnginePowerSource.CollectorParameters.CollectorsNo > 0};
+		if (!em10ControlPowered() || (checkAir && !pantographAir.IsPressureSwitchPrimed()) ||
+		    em10Auxiliaries.Status().nc || em10Switchgear.Status().nul || DirActive != 0 ||
+		    em10Switchgear.Status().selector != 0 || MainCtrlPos() != 0 || DynamicBrakeRatio() > 0.0)
+		{
+			return false;
+		}
 	}
 	using enum TEngineType;
 

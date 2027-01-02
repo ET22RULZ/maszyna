@@ -1017,6 +1017,8 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 	}
 	loadFizCircuit(fizlines);
 	em10Circuit.reset();
+	em10Auxiliaries = {};
+	pantographAir.config.separateGovernor = false;
 	em10Remote = false;
 	em10UpzOrder = {};
 	em10Switchgear = {};
