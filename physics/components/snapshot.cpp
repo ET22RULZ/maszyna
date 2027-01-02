@@ -729,7 +729,8 @@ struct physics::Vehicle::snapshot_members
 			Entry.set_numbers("em10ed", std::array{ed.sh[0] ? 1.0 : 0.0, ed.sh[1] ? 1.0 : 0.0, ed.parallel ? 1.0 : 0.0,
 			                                     ed.armature, ed.field, ed.force, ed.supplement});
 			auto const &gear{V.em10Switchgear.Status()};
-			Entry.set_numbers("em10sg", std::array{static_cast<double>(gear.selector), gear.voltage, gear.bypass ? 1.0 : 0.0, gear.armed ? 1.0 : 0.0});
+			Entry.set_numbers("em10sg", std::array{static_cast<double>(gear.selector), gear.voltage, gear.bypass ? 1.0 : 0.0, gear.armed ? 1.0 : 0.0,
+			                                     gear.pn[0] ? 1.0 : 0.0, gear.pn[1] ? 1.0 : 0.0, gear.nul ? 1.0 : 0.0});
 		}
 		capture_selective(Entry, V);
 	}
@@ -881,23 +882,36 @@ struct physics::Vehicle::snapshot_members
 	static void restore_em10_switchgear(Vehicle &V, snap::record const &Entry)
 	{
 		auto const values{Entry.numbers("em10sg")};
-		if (values.size() == 4)
+		// Earlier records have only the selector, CF, SCF and WG.
+		if (values.size() == 4 || values.size() == 7)
 		{
 			auto const selector{snap::whole_number(values[0], -4, 4)};
-			auto const bypass{snap::whole_number(values[2], 0, 1)};
-			auto const armed{snap::whole_number(values[3], 0, 1)};
-			if (selector && bypass && armed && ((*selector > 0) - (*selector < 0)) == V.DirActive &&
-			    V.em10Switchgear.Restore({*selector, values[1], *bypass != 0, *armed != 0}))
+			auto const flags{std::span{values}.subspan(2)};
+			if (selector && ((*selector > 0) - (*selector < 0)) == V.DirActive &&
+			    std::ranges::all_of(flags, [](double value) { return value == 0.0 || value == 1.0; }))
 			{
-				return;
+				em10::Switchgear::State state{*selector, values[1], values[2] != 0.0, values[3] != 0.0};
+				if (values.size() == 7)
+				{
+					state.pn = {values[4] != 0.0, values[5] != 0.0};
+					state.nul = values[6] != 0.0;
+				}
+				if (!(state.nul && V.lineBreaker.IsClosed()) && V.em10Switchgear.Restore(state))
+				{
+					return;
+				}
 			}
 		}
+		em10::Switchgear::State fallback{V.DirActive};
 		if (Entry.find("em10sg"))
 		{
-			Entry.refuse("em10sg", "invalid NK position or filter and contactor state");
+			Entry.refuse("em10sg", "invalid NK position, filter, contactors or protective relays");
+			// A damaged protection record must not silently release either branch.
+			fallback.nul = true;
+			fallback.pn = {true, true};
+			V.lineBreaker.Open();
 		}
-		// Earlier snapshots lack the SG holding circuit. Require a fresh WG command.
-		V.em10Switchgear.Restore({V.DirActive});
+		V.em10Switchgear.Restore(fallback);
 		V.lineContactors.Open();
 	}
 

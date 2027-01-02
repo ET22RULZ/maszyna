@@ -140,6 +140,51 @@ bool physics::Vehicle::SetEM10GroupContactors(bool const close)
 	return true;
 }
 
+bool physics::Vehicle::tripEM10Protection(em10::TractionCircuit::Inputs const &inputs, double const charging)
+{
+	if (!lineBreaker.IsClosed() || inputs.dt <= 0.0)
+	{
+		return false;
+	}
+	auto const &circuit{*em10Circuit};
+	constexpr std::array faults{EquipmentFault::tractionPulse1, EquipmentFault::tractionPulse2};
+	std::array<double, 2> currents{};
+	for (std::size_t i = 0; i < currents.size(); ++i)
+	{
+		auto const &branch{circuit.Branches()[i]};
+		currents[i] = branch.current;
+		if (inputs.enabled[i] && branch.duty > 0.0 && equipmentFaults.HasAll(faults[i]))
+		{
+			currents[i] = circuit.FaultCurrent(inputs, i, em10::Switchgear::groupPickup);
+		}
+	}
+	if (!em10Switchgear.CheckOvercurrent(currents, charging + circuit.LineCurrent() + TotalCurrent))
+	{
+		return false;
+	}
+	MainSwitch(false, range_t::local);
+	RaiseEventFlag();
+	SetFlag(soundFlag, sound::relay | sound::loud);
+	SpeedCtrlUnit.IsActive = false;
+	em10Regulator.Reset();
+	MainCtrlActualPos = 0;
+	return true;
+}
+
+bool physics::Vehicle::resetEM10Protection(int const relays)
+{
+	auto const &groups{em10Circuit->Branches()};
+	if (CabActive == 0 || MainCtrlPos() != 0 || DynamicBrakeRatio() > 0.0 ||
+	    groups[0].current > 0.0 || groups[1].current > 0.0 || em10Brake.armature > 0.0)
+	{
+		return false;
+	}
+	auto const motors{TestFlag(relays, relay_t::tractionnmotoroverload)};
+	auto const converterReset{TestFlag(relays, relay_t::tractionconverteroverload) && !lineBreaker.IsClosed()};
+	return em10Switchgear.ResetOvercurrent(converterReset, {motors && !equipmentFaults.HasAll(EquipmentFault::tractionPulse1),
+	                                                      motors && !equipmentFaults.HasAll(EquipmentFault::tractionPulse2)});
+}
+
 void physics::Vehicle::EM10TractionForce(double const dt)
 {
 	auto &circuit{*em10Circuit};
@@ -158,8 +203,8 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	auto const blend{brakes.config.distributorType == TBrakeValve::EStED && brakes.distributor && maximum > 0.0};
 	auto const pilot{blend ? brakes.distributor->GetEDBCP() : 0.0};
 	auto const train{pilot > 0.05 ? std::min(pilot / maximum, 1.0) : 0.0};
-	auto const supplied{DirAbsolute != 0 && gear.selector * DirActive > 0 && ready && gear.bypass && gear.armed};
 	auto const selected{em10Switchgear.Groups(CabActive)};
+	auto const supplied{DirAbsolute != 0 && gear.selector * DirActive > 0 && ready && gear.bypass && (selected[0] || selected[1])};
 	auto const limit{notch > 0 ? circuit.config.notchCurrents[notch - 1] : 0.0};
 	auto const automatic{em10Switchgear.Automatic()};
 	auto const &groups{circuit.Branches()};
@@ -198,18 +243,29 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 		spin = std::max(spin, delta * DirAbsolute);
 		slide = std::max(slide, std::abs(travelSpeed) - std::abs(rim));
 	}
+	// On a trip, solve this step once with blocked gates from the original
+	// inductor currents. No fault peak is applied as a wheel torque.
+	auto const previous{groups};
 	circuit.Update(inputs);
+	auto const tripped{tripEM10Protection(inputs, charging)};
+	if (tripped)
+	{
+		circuit.Restore(previous);
+		inputs.enabled = {};
+		inputs.voltage = 0.0;
+		circuit.Update(inputs);
+	}
 
 	// PCB is a common request to the directional sand valves. A slide under
 	// braking can request sand too, independently of the motoring regulator.
-	auto const brakingSlide{supplied && (demand > 0.0 || brakes.cylinderPressure > 0.0) && slide > WheelsetAdhesion::slipVelocity};
+	auto const brakingSlide{supplied && !tripped && (demand > 0.0 || brakes.cylinderPressure > 0.0) && slide > WheelsetAdhesion::slipVelocity};
 	auto const pcb{groups[0].slipping || groups[1].slipping || brakingSlide};
 	if (pcb || SandDoseAuto)
 	{
 		SandboxAuto(pcb && Sand > 0.0, range_t::local);
 	}
 	auto const motoring{std::max(groups[0].current, groups[1].current)};
-	auto const canBrake{supplied && motoring == 0.0 && !pulleeMode};
+	auto const canBrake{supplied && !tripped && motoring == 0.0 && !pulleeMode};
 	em10Brake.Update(Vel, demand, canBrake ? selected : std::array<bool, 2>{});
 	// The automatic order is ED only. Limit the interpolated operating point
 	// to NJH current as well. Only driver demands can ask for make-up air.
@@ -230,7 +286,7 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	ResistorsFlag = brakes.electrodynamic.on;
 	brakes.electrodynamic.resistance = em10Brake.parallel ? 5.5 : 16.0;
 	Im = brakes.electrodynamic.on ? -em10Brake.armature : motoring;
-	Itot = charging + circuit.LineCurrent();
+	Itot = tripped ? 0.0 : charging + circuit.LineCurrent();
 	EnginePower = voltage * Itot / 1000.0;
 
 	auto const force{em10WheelForces()};

@@ -537,8 +537,8 @@ bool physics::Vehicle::DynamicBrakeAvailable(void) const
 {
 	if (em10Circuit)
 	{
-		auto const &gear{em10Switchgear.Status()};
-		return Vel >= em10::RheostaticBrake::cutoff && gear.armed && gear.bypass && DirActive != 0 && lineBreaker.IsClosed();
+		auto const groups{em10Switchgear.Groups(CabActive)};
+		return Vel >= em10::RheostaticBrake::cutoff && (groups[0] || groups[1]) && em10Switchgear.Status().bypass && DirActive != 0 && lineBreaker.IsClosed();
 	}
 	double const vh0{inductionMotor.braking.offSpeed};
 	if (double const vh1{inductionMotor.braking.fullSpeed}; vh1 <= 0.001)
@@ -1653,7 +1653,7 @@ bool physics::Vehicle::FuseFlagCheck(void) const
 
 	FFC = false;
 	if (Power > 0.01)
-		FFC = FuseFlag;
+		FFC = FuseFlag || (em10Circuit && em10Switchgear.Overload());
 	else // pobor pradu jezeli niema mocy
 		for (auto &thiscoupler : Couplers)
 			if (thiscoupler.CouplingFlag.HasAll(Coupling::control) && thiscoupler.Connected->Power > 0.01)
@@ -1696,7 +1696,11 @@ bool physics::Vehicle::UniversalResetButton(int const Button, range_t const Noti
 		return false;
 	}
 
-	auto const relays{UniversalResetButtonFlag[Button]};
+	// Unassigned reset 1 is the EM10 converter button. The motor overload
+	// button operates PN1/PN2 independently, including while WS is open.
+	auto const defaultNul{em10Circuit && Button == 0 && UniversalResetButtonFlag[0] == 0 &&
+	                      std::ranges::none_of(UniversalResetButtonFlag, [](int mask) { return TestFlag(mask, relay_t::tractionconverteroverload); })};
+	auto const relays{defaultNul ? relay_t::tractionconverteroverload : UniversalResetButtonFlag[Button]};
 	if (relays == 0)
 	{
 		return false;
@@ -1714,6 +1718,11 @@ bool physics::Vehicle::RelayReset(int const Relays, range_t const Notify)
 
 	auto const lowvoltagepower{lowVoltage.Is24vAvailable() || lowVoltage.Is110vAvailable()};
 	bool reset{false};
+
+	if (em10Circuit && lowvoltagepower)
+	{
+		reset = resetEM10Protection(Relays);
+	}
 
 	if (TestFlag(Relays, relay_t::maincircuitground) && (EngineType == TEngineType::ElectricSeriesMotor || EngineType == TEngineType::DieselElectric) &&
 		    (protection.config.groundStart == start_t::manual || protection.config.groundStart == start_t::manualwithautofallback) && IsMainCtrlNoPowerPos() && scndCtrlPos == 0 && DirActive != 0 &&

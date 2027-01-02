@@ -100,6 +100,8 @@ enum class EquipmentFault : unsigned
 	compressor = 0x8, // the compressor locked
 	camshaft = 0x10, // the camshaft locked: the controller doesn't step
 	emergencyBrake = 0x20, // an emergency brake application, which does nothing more yet
+	tractionPulse1 = 0x40, // loss of pulse control on EM10 PT1
+	tractionPulse2 = 0x80, // loss of pulse control on EM10 PT2
 };
 template <> struct IsEnumSetKind<EquipmentFault> : std::true_type
 {
@@ -472,6 +474,8 @@ struct relay_t
 	static constexpr int heatingoverload{1 << 6};
 	/// <summary>Electrodynamic-brake overload relay.</summary>
 	static constexpr int electrodynamicbrakesoverload{1 << 7};
+	/// <summary>Traction converter protection (EM10 NUL).</summary>
+	static constexpr int tractionconverteroverload{1 << 8};
 };
 
 /// <summary>Bit flags for actions triggered on cab activation / deactivation. Combinable.</summary>

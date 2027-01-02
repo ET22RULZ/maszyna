@@ -1026,7 +1026,7 @@ power_coupling const *ConnectedPowerCoupling(TCoupling const &Coupler, CouplingS
 
 bool physics::Vehicle::MainSwitchCheck() const
 {
-	if (em10Circuit && (DirActive != 0 || em10Switchgear.Status().selector != 0 || MainCtrlPos() != 0 || DynamicBrakeRatio() > 0.0))
+	if (em10Circuit && (em10Switchgear.Status().nul || DirActive != 0 || em10Switchgear.Status().selector != 0 || MainCtrlPos() != 0 || DynamicBrakeRatio() > 0.0))
 	{
 		return false;
 	}

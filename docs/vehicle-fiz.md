@@ -1314,7 +1314,7 @@ cab), the time of a stroke out or back, the wait parked before the next one and 
 | --- | --- | --- |
 | `Pantograph`, `Converter`, `TrainHeating` | | `Impulse` for a button in place of a switch, in any case |
 | `MotorConnectors` | | `Toggle` for a switch in place of a button, in any case |
-| `RelayResetButton1` to `RelayResetButton3` | 0 | Relays the button resets, a sum: 1 ground of the main circuit, 2 of the auxiliary one, 4 motor overload, 8 and 16 overload of the converters, 32 fans, 64 heating, 128 ED brake |
+| `RelayResetButton1` to `RelayResetButton3` | 0 | Add the relay codes to reset them together. 1 main circuit ground, 2 auxiliary ground, 4 motor overload, 8 and 16 converter overload, 32 fans, 64 heating, 128 ED brake, 256 traction converter overload ([EM10 NUL](em10-physics.md#overcurrent-protection-and-restart)) |
 | `ModernDimmer` | no | See `DimmerList:` |
 | `PantographPresets` | `0\|1\|3\|2` | Positions of the selector of the pantographs, a digit for each: 0 none, 1 the one at the active cab, 2 the other one, 3 both |
 

@@ -1018,3 +1018,247 @@ TEST_CASE("EM10 - UPZ regulates a complete vehicle from a start and after loweri
 	CHECK_FALSE(loco->IsSpeedCtrlEngaged());
 	CHECK(loco->ShowCurrent(1) == 0.0);
 }
+
+TEST_CASE("EM10 - WS watches the line, PN and NUL watch individual branches")
+{
+	using Gear = physics::em10::Switchgear;
+	Gear gear;
+	CHECK_FALSE(gear.CheckOvercurrent({310.0, 310.0}, 799.9));
+	CHECK(gear.CheckOvercurrent({0.0, 0.0}, 800.0));
+	CHECK_FALSE(gear.Overload());
+	CHECK_FALSE(gear.CheckOvercurrent({399.9, 0.0}, 0.0));
+	CHECK(gear.CheckOvercurrent({400.0, 449.9}, 0.0));
+	CHECK(gear.Status().nul);
+	CHECK_FALSE(gear.Status().pn[0]);
+	CHECK_FALSE(gear.Status().pn[1]);
+	CHECK_FALSE(gear.ResetOvercurrent(false, {true, true}));
+	CHECK(gear.ResetOvercurrent(true, {}));
+	CHECK(gear.CheckOvercurrent({450.0, 450.0}, 0.0));
+	CHECK(gear.ResetOvercurrent(true, {}));
+	CHECK_FALSE(gear.SetGroups(true, true));
+	CHECK(gear.ResetOvercurrent(false, {true, false}));
+	CHECK_FALSE(gear.Status().pn[0]);
+	CHECK(gear.Status().pn[1]);
+	CHECK(gear.ResetOvercurrent(false, {true, true}));
+	CHECK(gear.SetGroups(true, true));
+}
+
+TEST_CASE("EM10 - a missed pulse drops WS and PN keeps only its pair isolated after NUL reset")
+{
+	for (auto const fault : {EquipmentFault::tractionPulse1, EquipmentFault::tractionPulse2})
+	{
+		auto const first{fault == EquipmentFault::tractionPulse1};
+		CAPTURE(first);
+		physics::Vehicle v{0.0, "em10", "test", 1};
+		prepare(v);
+		v.lowVoltage.Set110vAvailableForTest(true);
+		REQUIRE(v.IncMainCtrl(14));
+		REQUIRE(step(v, 6.0) > 0.0);
+		REQUIRE(v.ShowCurrent(1) == doctest::Approx(310.0));
+		REQUIRE(v.ShowCurrent(2) == doctest::Approx(310.0));
+		v.SetEquipmentFaults(fault);
+		CHECK(step(v) == 0.0);
+		auto const &gear{v.EM10Switchgear().Status()};
+		CHECK(gear.nul);
+		CHECK(gear.pn[0] == first);
+		CHECK(gear.pn[1] == !first);
+		CHECK_FALSE(gear.bypass);
+		CHECK_FALSE(gear.armed);
+		CHECK_FALSE(v.lineBreaker.IsClosed());
+		CHECK_FALSE(v.lineContactors.IsClosed());
+		CHECK(v.FuseFlagCheck());
+		CHECK_FALSE(v.FuseFlag);
+		CHECK(v.CatenaryCurrent() == 0.0);
+		CHECK_FALSE(v.UniversalResetButton(0));
+		REQUIRE(v.DecMainCtrl(14));
+		CHECK_FALSE(v.UniversalResetButton(0));
+		REQUIRE(v.DirectionBackward());
+		v.LastSwitchingTime = v.CtrlDelay + 1.0;
+		CHECK_FALSE(v.MainSwitch(true));
+		v.lowVoltage.Set110vAvailableForTest(false);
+		v.lowVoltage.Set24vAvailableForTest(false);
+		CHECK_FALSE(v.UniversalResetButton(0));
+		v.lowVoltage.Set110vAvailableForTest(true);
+		CHECK_FALSE(v.FuseOn());
+		REQUIRE(v.UniversalResetButton(0));
+		CHECK_FALSE(gear.nul);
+		CHECK(v.FuseFlagCheck());
+		REQUIRE(v.MainSwitch(true));
+		step(v, 1.0);
+		CHECK_FALSE(gear.armed);
+		REQUIRE(v.SetEM10GroupContactors(true));
+		REQUIRE(v.DirectionForward());
+		REQUIRE(v.IncMainCtrl(7));
+		CHECK(step(v, 3.0) > 0.0);
+		CHECK(v.ShowCurrent(first ? 1 : 2) == 0.0);
+		CHECK(v.ShowCurrent(first ? 2 : 1) == doctest::Approx(155.0));
+		REQUIRE(v.DecMainCtrl(7));
+		step(v);
+		v.SetSpeedForTest(15.0);
+		REQUIRE(v.DynamicBrakeLevelSet(1.0));
+		CHECK(step(v) == doctest::Approx(-77500.0));
+		CHECK(v.ShowCurrent(first ? 1 : 2) == 0.0);
+		REQUIRE(v.DynamicBrakeLevelSet(0.0));
+		v.SetSpeedForTest(0.0);
+		step(v);
+		step(v);
+		REQUIRE(v.DirectionBackward());
+		v.SetEquipmentFaults({});
+		CHECK_FALSE(v.FuseOn()); // WG still latched
+		REQUIRE(v.SetEM10GroupContactors(false));
+		REQUIRE(v.FuseOn());
+		CHECK_FALSE(v.FuseFlagCheck());
+		CHECK_FALSE(gear.armed);
+		REQUIRE(v.SetEM10GroupContactors(true));
+		REQUIRE(v.DirectionForward());
+		REQUIRE(v.IncMainCtrl(7));
+		CHECK(step(v, 3.0) > 0.0);
+		CHECK(v.ShowCurrent(1) == doctest::Approx(155.0));
+		CHECK(v.ShowCurrent(2) == doctest::Approx(155.0));
+	}
+}
+
+TEST_CASE("EM10 - a converter trip below PN drops UPZ without latching either motor relay")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	// One full pulse from near zero gives about 415 A with this test reactor.
+	prepare(v, "ChopperInductance=0.06");
+	REQUIRE(v.DirectionForward());
+	setNV(v, 20.0);
+	v.SetEquipmentFaults(EquipmentFault::tractionPulse2);
+	CHECK(step(v) == 0.0); // no pulse at NJH zero
+	CHECK(v.lineBreaker.IsClosed());
+	REQUIRE(v.IncMainCtrl(14));
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.IsSpeedCtrlEngaged());
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	auto const &gear{v.EM10Switchgear().Status()};
+	CHECK(gear.nul);
+	CHECK_FALSE(gear.pn[0]);
+	CHECK_FALSE(gear.pn[1]);
+}
+
+TEST_CASE("EM10 - a fault on an unselected group cannot trip WS")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	for (int i = 0; i < 3; ++i)
+	{
+		REQUIRE(v.DirectionForward());
+	}
+	v.SetEquipmentFaults(EquipmentFault::tractionPulse2);
+	REQUIRE(v.IncMainCtrl(14));
+	CHECK(step(v, 6.0) > 0.0);
+	CHECK(v.lineBreaker.IsClosed());
+	CHECK_FALSE(v.FuseFlagCheck());
+	CHECK(v.ShowCurrent(2) == 0.0);
+}
+
+TEST_CASE("EM10 - WS can open on precharge alone without PN or NUL")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	powerUp(v, "FilterResistance=2 FilterCapacitance=0.005");
+	CHECK(step(v, 0.001) == 0.0);
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	CHECK_FALSE(v.FuseFlagCheck());
+	CHECK(v.CatenaryCurrent() == 0.0);
+}
+
+TEST_CASE("EM10 - protection latches survive a snapshot and cannot be bypassed by a malformed flag")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.IncMainCtrl(1));
+	v.SetEquipmentFaults(EquipmentFault::tractionPulse2);
+	step(v);
+	v.SetEquipmentFaults({});
+	REQUIRE(v.DecMainCtrl(1));
+	REQUIRE(v.DirectionBackward());
+	v.lowVoltage.Set110vAvailableForTest(true);
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	REQUIRE(v.FuseOn());
+	CHECK(v.EM10Switchgear().Status().nul);
+	REQUIRE(v.UniversalResetButton(0));
+	CHECK_FALSE(v.FuseFlagCheck());
+	v.SnapshotLoad(saved);
+	auto const &gear{v.EM10Switchgear().Status()};
+	CHECK(gear.nul);
+	CHECK_FALSE(gear.pn[0]);
+	CHECK(gear.pn[1]);
+	saved.set_numbers("em10sg", std::array{0., 0., 0., 0., 0., 2., 0.});
+	v.SnapshotLoad(saved);
+	CHECK(gear.nul);
+	CHECK(gear.pn[0]);
+	CHECK(gear.pn[1]);
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	saved.set_numbers("em10sg", std::array{0., 0., 0., 0.});
+	v.SnapshotLoad(saved);
+	CHECK_FALSE(v.EM10Switchgear().Overload());
+}
+
+TEST_CASE("EM10 - a configured NUL button overrides the default and waits for current decay")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	REQUIRE(v.LoadFIZ_Text(definition("DCControl=Thyristor ChopperInductance=0.05") + "Switches: RelayResetButton2=256\n"));
+	REQUIRE(v.CheckLocomotiveParameters(false, 1));
+	v.CabActive = 1;
+	v.lineBreaker.Close();
+	v.protection.config.hasPressureSwitch = false;
+	v.pantographCircuit.SetSupplyVoltage(3000.0);
+	v.lowVoltage.Set110vAvailableForTest(true);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	step(v, 1.0);
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.IncMainCtrl(14));
+	step(v, 6.0);
+	v.SetEquipmentFaults(EquipmentFault::tractionPulse1);
+	step(v);
+	REQUIRE(v.EM10Switchgear().Status().nul);
+	CHECK(v.ShowCurrent(1) > 0.0);
+	CHECK(v.ShowCurrent(1) < 310.0);
+	CHECK(v.CatenaryCurrent() == 0.0);
+	REQUIRE(v.DecMainCtrl(14));
+	CHECK_FALSE(v.DirectionBackward());
+	for (int i = 0; i < 200; ++i)
+	{
+		step(v);
+	}
+	REQUIRE(v.DirectionBackward());
+	CHECK_FALSE(v.UniversalResetButton(0));
+	CHECK(v.UniversalResetButton(1));
+	CHECK(v.EM10Switchgear().Status().pn[0]);
+}
+
+TEST_CASE("EM10 - a complete vehicle can restart on PT1 after a PT2 trip")
+{
+	test::vehicle loco{em10Fixture(), 0.0, "test", 1};
+	auto const driver{test::driving(loco)};
+	test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "PN2"};
+	REQUIRE(test::start_up(driver, dry));
+	test::release_brakes(driver.cab);
+	test::drive(driver, dry, 30.0);
+	REQUIRE(loco->DirectionBackward());
+	REQUIRE(loco->SetEM10GroupContactors(true));
+	REQUIRE(loco->DirectionForward());
+	loco->SetEquipmentFaults(EquipmentFaultSet::FromBits(0x80));
+	REQUIRE(loco->IncMainCtrl(7));
+	test::drive(driver, dry, 1.0);
+	REQUIRE_FALSE(loco->lineBreaker.IsClosed());
+	REQUIRE(loco->EM10Switchgear().Status().pn[1]);
+	REQUIRE(loco->DecMainCtrl(7));
+	REQUIRE(loco->DirectionBackward());
+	CHECK_FALSE(loco->MainSwitch(true));
+	REQUIRE(loco->UniversalResetButton(0));
+	REQUIRE(test::start_up(driver, dry));
+	REQUIRE(loco->DirectionBackward());
+	CHECK_FALSE(loco->lineContactors.IsClosed());
+	REQUIRE(loco->SetEM10GroupContactors(true));
+	REQUIRE(loco->DirectionForward());
+	REQUIRE(loco->IncMainCtrl(7));
+	test::drive(driver, dry, 6.0);
+	CHECK(loco->Vel > 1.0);
+	CHECK(loco->ShowCurrent(1) == doctest::Approx(155.0));
+	CHECK(loco->ShowCurrent(2) == 0.0);
+	CHECK(loco->EM10Switchgear().Status().pn[1]);
+}

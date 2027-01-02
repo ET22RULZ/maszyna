@@ -330,7 +330,14 @@ std::shared_ptr<dictionary_source> TTrain::GetTrainState(dictionary_source const
 	dict->insert("traction_voltage", std::abs(pantographUnit->pantographCircuit.SupplyVoltage()));
 	dict->insert("voltage", std::abs(controlled->EngineVoltage));
 	dict->insert("im", std::abs(controlled->Im));
-	dict->insert("fuse", controlled->FuseFlag);
+	dict->insert("fuse", controlled->FuseFlag || (controlled->EM10Circuit() && controlled->EM10Switchgear().Overload()));
+	if (controlled->EM10Circuit())
+	{
+		auto const &gear{controlled->EM10Switchgear().Status()};
+		dict->insert("em10_pn1", gear.pn[0]); // LU5
+		dict->insert("em10_pn2", gear.pn[1]); // LU6
+		dict->insert("em10_nul", gear.nul);
+	}
 	dict->insert("epfuse", occupied->EpFuse());
 	dict->insert("power_drawn", occupied->EnergyMeter.first);
 	dict->insert("power_returned", occupied->EnergyMeter.second);

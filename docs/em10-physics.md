@@ -61,8 +61,57 @@ ST1 and ST2, PT2 feeds ST3 and ST4.
 WG is modelled as a common holding circuit with the individual SG permissions
 selected by NK. Opening WS, losing supply or dropping the existing contactor
 interlock releases the latch. A new WG command is then required. The model
-uses the vehicle's configured fan interlock. Independent PN and OS faults
-and their reset circuits still need dedicated inputs.
+uses the vehicle's configured fan interlock. The two OS disconnectors and
+individual fan failures still need dedicated inputs.
+
+## Overcurrent protection and restart
+
+The 405E DTR, volume I, III N (PDF pages 10, 20, 25, 28 and 34) describes
+three protections. The simulator checks both physical armature currents
+independently of desk and direction, and the current through WS separately.
+
+| Protection | Pickup used in the model | Result |
+| --- | ---: | --- |
+| Converter via NUL | 400 A per converter, provisional | Block firing, open WS and inhibit closing it |
+| PN1, PN2 | 450 A per branch | Keep the corresponding SG open after WS is reset |
+| WS direct release | 800 A on the line | Open WS without setting PN or NUL |
+
+The scan gives approximately 450 A for PN and specifies a lower setting
+for the converter. A fast pulse can reach both thresholds. WS uses the
+nominal value of 800 ± 40 A without a random tolerance. Its input includes
+mean converter draw, filter precharge and the vehicle's other HV current.
+Opening WS releases WG and SCF and drops UPZ. Existing motor current can
+still decay through the freewheel path.
+
+For a simulator test, start with both groups and set equipment fault
+`0x40` (PT1) or `0x80` (PT2). These bits affect only the thyristor drive.
+The normal 310 A regulator cannot reach PN. While the affected converter
+is firing, the model checks whether a missed turn-off could reach either
+pickup. It solves the voltage balance for one 9.8 ms full-conduction pulse
+from the regulated current, holding the last available flux value above
+310 A. The assumed pulse duration is independent of the physics step.
+Only the protection sees the prospective peak. This approximation omits
+relay travel times and the detailed fault waveform.
+
+1. Return NJH and NK to zero, observing the reverser interlock. Reset needs
+   an active desk, low-voltage supply, WG released and zero motor current.
+   These conditions are conservative modelling assumptions.
+2. With WS open, use `universalrelayreset1` to release NUL. This is the
+   default when button 1 is unassigned and no other button has the NUL
+   function. To map it explicitly, set e.g. `RelayResetButton2=256` in
+   `Switches:` and use `universalrelayreset2`.
+3. Close WS and use WG again. A latched PN excludes its branch in traction
+   and ED, even with both groups selected. Two latched PN relays inhibit WG.
+4. To restore a branch, clear its simulated fault and release WG with the
+   controllers at zero. Use `motoroverloadrelayreset` (mask 4) and press WG
+   again. Each PN with its fault cleared can reset independently. Neither
+   button closes WS or WG.
+
+The cab dictionary exposes `em10_pn1` and `em10_pn2` (LU5 and LU6, PDF
+page 56) and `em10_nul`. The existing overload lamp and `fuse` include all
+three indications. The common fuse in the traction circuit remains separate.
+Snapshots append PN1, PN2 and NUL to `em10sg`. Older four-value records
+start with the three relays clear.
 
 ## UPZ speed control
 
@@ -288,5 +337,5 @@ when refining the field law. Do not force transitions at fixed speeds.
 The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
-Filter discharge and LF dynamics, dedicated protections, ED slide current regulation,
+Filter discharge and LF dynamics, individual fan and OS interlocks, ED slide current regulation,
 excitation losses, PHED and UPZ calibration and multiple working remain separate steps.

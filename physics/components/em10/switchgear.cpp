@@ -39,7 +39,7 @@ bool Switchgear::StepSelector(int const step, double const speed, bool const cur
 
 bool Switchgear::SetGroups(bool const close, bool const permitted)
 {
-	if (close && (state.selector != 0 || !permitted))
+	if (close && (state.selector != 0 || !permitted || state.nul || (state.pn[0] && state.pn[1])))
 	{
 		return false;
 	}
@@ -55,12 +55,51 @@ std::array<bool, 2> Switchgear::Groups(int const cab) const
 	}
 	if (std::abs(state.selector) <= 2)
 	{
-		return {true, true};
+		return {!state.pn[0], !state.pn[1]};
 	}
 	// NK programme, notes 11 and 15. P1 and T2 select the same pair.
 	auto const firstAtA{state.selector == 4 || state.selector == -3};
 	auto const first{firstAtA == (cab > 0)};
-	return {first, !first};
+	return {first && !state.pn[0], !first && !state.pn[1]};
+}
+
+bool Switchgear::CheckOvercurrent(std::array<double, 2> const &currents, double const lineCurrent)
+{
+	// 405E III N 2.3, 3.4.2 and 3.6. A fast fault can reach both pickups
+	// before WS opens. PN remembers the affected pair independently of NUL.
+	for (std::size_t i = 0; i < currents.size(); ++i)
+	{
+		state.nul |= currents[i] >= converterPickup;
+		state.pn[i] |= currents[i] >= groupPickup;
+	}
+	if (state.nul || lineCurrent >= breakerPickup)
+	{
+		UpdateFilter(0.0, 0.0);
+		return true;
+	}
+	return false;
+}
+
+bool Switchgear::ResetOvercurrent(bool const converter, std::array<bool, 2> const &motors)
+{
+	if (state.selector != 0 || state.armed)
+	{
+		return false;
+	}
+	bool reset{converter && state.nul};
+	if (converter)
+	{
+		state.nul = false;
+	}
+	for (std::size_t i = 0; i < motors.size(); ++i)
+	{
+		if (motors[i] && state.pn[i])
+		{
+			state.pn[i] = false;
+			reset = true;
+		}
+	}
+	return reset;
 }
 
 double Switchgear::UpdateFilter(double const dt, double const supply)
@@ -99,7 +138,8 @@ double Switchgear::UpdateFilter(double const dt, double const supply)
 bool Switchgear::Restore(State const &saved)
 {
 	if (saved.selector < -4 || saved.selector > 4 || !std::isfinite(saved.voltage) || saved.voltage < 0.0 ||
-	    saved.voltage > 10000.0 || saved.bypass != (saved.voltage >= pickupVoltage))
+	    saved.voltage > 10000.0 || saved.bypass != (saved.voltage >= pickupVoltage) ||
+	    (saved.nul && (saved.voltage != 0.0 || saved.armed)) || (saved.armed && saved.pn[0] && saved.pn[1]))
 	{
 		return false;
 	}

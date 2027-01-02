@@ -214,6 +214,20 @@ bool TractionCircuit::Restore(Groups const &saved)
 	return true;
 }
 
+double TractionCircuit::FaultCurrent(Inputs const &in, std::size_t const pair, double const ceiling) const
+{
+	// Estimate one missed turn-off at full conduction for the protection
+	// contacts only. Use the longest published pulse independently of dt.
+	constexpr double pulse{0.0098};
+	auto const speed{std::abs(in.omega[2 * pair]) + std::abs(in.omega[2 * pair + 1])};
+	Balance const fault{in.voltage, speed, groups[pair].current, config.inductance / pulse};
+	if (fault.required(ceiling, 1.0, fluxAt(ceiling)) <= in.voltage)
+	{
+		return ceiling;
+	}
+	return fault.currentAt(1.0, ceiling);
+}
+
 void TractionCircuit::Update(Inputs const &in)
 {
 	if (!(in.dt > 0.0))

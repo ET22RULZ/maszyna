@@ -10,6 +10,7 @@ http://mozilla.org/MPL/2.0/.
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 namespace physics::em10
 {
@@ -71,6 +72,8 @@ class TractionCircuit
 	using Groups = std::array<Group, 2>;
 	Groups const &Branches() const { return groups; }
 	double LineCurrent() const { return groups[0].LineCurrent() + groups[1].LineCurrent(); }
+	// Peak reached in a failed pulse, limited to the last protection threshold.
+	double FaultCurrent(Inputs const &in, std::size_t pair, double ceiling) const;
 	void Update(Inputs const &in);
 	bool Restore(Groups const &saved);
 

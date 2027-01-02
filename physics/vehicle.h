@@ -2287,6 +2287,8 @@ class Vehicle
 	WheelsetAdhesion wheelsetAdhesion; // the wheelsets of AdhesionModel=Polach
 	MotorDisconnector motorDisconnector; // running on part of the motors, PoweredAxlesEmergency
 	DieselGovernor dieselGovernor; // the engine's governor of DieselTorqueModel=Yes
+	bool tripEM10Protection(em10::TractionCircuit::Inputs const &inputs, double charging);
+	bool resetEM10Protection(int relays);
 	em10::Switchgear em10Switchgear;
 	em10::SpeedRegulator em10Regulator;
 	em10::RheostaticBrake em10Brake;
