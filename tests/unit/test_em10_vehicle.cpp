@@ -319,7 +319,7 @@ TEST_CASE("EM10 - NK selects the physical motor pairs from either desk")
 				CHECK(v.DirAbsolute == desk * direction);
 				REQUIRE(v.IncMainCtrl(7));
 				auto const force{step(v, 3.0)};
-				// NK programme, notes 11 and 15. No UPZ current order yet.
+				// NK programme, notes 11 and 15. NV zero leaves PA and TA coasting.
 				auto const single{position >= 3};
 				auto const first{(position == 4) == (desk == direction)};
 				auto const both{position == 1};
@@ -782,4 +782,239 @@ TEST_CASE("EM10 - only a powered pair requests wheelspin control even with empty
 	step(v);
 	CHECK_FALSE(groups[1].slipping);
 	CHECK(groups[1].reference == 0.0);
+}
+
+namespace
+{
+void setNV(physics::Vehicle &v, double const speed)
+{
+	for (int i = 0; i < 20 && v.SpeedCtrlValue != speed; ++i)
+	{
+		if (v.SpeedCtrlValue < speed)
+		{
+			v.SpeedCtrlInc();
+		}
+		else
+		{
+			v.SpeedCtrlDec();
+		}
+	}
+	REQUIRE(v.SpeedCtrlValue == speed);
+}
+} // namespace
+
+TEST_CASE("EM10 - NV follows the twenty contact positions independently of NK")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	powerUp(v);
+	constexpr std::array speeds{0, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 30, 40, 50, 60, 70, 80};
+	for (int const speed : speeds)
+	{
+		CHECK(v.SpeedCtrlValue == speed);
+		v.SpeedCtrlInc();
+	}
+	for (auto it = speeds.rbegin(); it != speeds.rend(); ++it)
+	{
+		CHECK(v.SpeedCtrlValue == *it);
+		v.SpeedCtrlDec();
+	}
+	CHECK(v.SpeedCtrlValue == 0.0);
+	setNV(v, 20);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	step(v, 1.0);
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.IncMainCtrl(7));
+	v.SetSpeedForTest(25.0);
+	CHECK(step(v, 3.0) > 0.0); // manual P1.2 ignores NV
+	CHECK_FALSE(v.IsSpeedCtrlEngaged());
+	REQUIRE(v.DecMainCtrl(7));
+	step(v);
+	REQUIRE(v.DirectionForward());
+	CHECK(step(v) == 0.0);
+	CHECK_FALSE(v.IsSpeedCtrlEngaged());
+	CHECK_FALSE(v.SpeedCtrlSwitch(true));
+	CHECK(v.SpeedCtrlValue == 20.0);
+}
+
+TEST_CASE("EM10 - PA and TA respect NJH in both traction and ED, zero coasts")
+{
+	for (int const direction : {1, -1})
+	{
+		CAPTURE(direction);
+		physics::Vehicle v{0.0, "em10", "test", 1};
+		prepare(v);
+		if (direction > 0)
+		{
+			REQUIRE(v.DirectionForward());
+		}
+		else
+		{
+			REQUIRE(v.DirectionBackward());
+			REQUIRE(v.DirectionBackward());
+			REQUIRE(v.DirectionBackward());
+		}
+		REQUIRE(v.IncMainCtrl(7));
+		CHECK(step(v) == 0.0); // NV at zero
+		setNV(v, 20);
+		CHECK(direction * step(v, 3.0) > 0.0);
+		CHECK(v.IsSpeedCtrlEngaged());
+		CHECK(v.ShowCurrent(1) == doctest::Approx(155.0));
+		CHECK(v.ShowCurrent(2) == doctest::Approx(155.0));
+		v.SetSpeedForTest(19.0 * direction);
+		CHECK(direction * step(v) > 0.0);
+		CHECK(v.ShowCurrent(1) < 155.0);
+		v.SetSpeedForTest(25.0 * direction);
+		CHECK(direction * step(v) < 0.0);
+		CHECK(v.brakes.electrodynamic.on);
+		CHECK(v.EM10Brake().armature <= 155.0);
+		CHECK(v.EM10Brake().supplement == 0.0);
+		CHECK(v.EM10Circuit()->Branches()[0].current == 0.0);
+		CHECK(v.CatenaryCurrent() == 0.0);
+		REQUIRE(v.DecMainCtrl(6));
+		CHECK(direction * step(v) < 0.0);
+		CHECK(v.EM10Brake().armature <= 310.0 / 14);
+		REQUIRE(v.DecMainCtrl(1));
+		CHECK(step(v) == 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+		CHECK_FALSE(v.brakes.electrodynamic.on);
+		CHECK(v.SpeedCtrlValue == 20.0);
+		CHECK(v.lineContactors.IsClosed());
+	}
+}
+
+TEST_CASE("EM10 - UPZ releases for the driver and for loss of supply")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.DirectionForward());
+	setNV(v, 10);
+	REQUIRE(v.IncMainCtrl(14));
+	v.SetSpeedForTest(20.0);
+	REQUIRE(step(v) < 0.0);
+	SUBCASE("PHS pressure switch")
+	{
+		v.brakes.cylinderPressure = 1.46;
+		CHECK(step(v) == 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+		v.brakes.cylinderPressure = 1.45;
+		CHECK(step(v) < 0.0);
+		CHECK(v.IsSpeedCtrlEngaged());
+	}
+	SUBCASE("independent air brake")
+	{
+		REQUIRE(v.IncLocalBrakeLevel(1.0f));
+		CHECK(step(v) == 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+	}
+	SUBCASE("driver ED takes over")
+	{
+		REQUIRE(v.DecMainCtrl(14));
+		REQUIRE(v.DynamicBrakeLevelSet(1.0));
+		CHECK(step(v) < 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+		CHECK(v.EM10Brake().supplement > 0.0);
+	}
+	SUBCASE("loss of WS cannot request air via UPZ")
+	{
+		v.lineBreaker.Open();
+		CHECK(step(v) == 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+		CHECK(v.EM10Brake().supplement == 0.0);
+	}
+	SUBCASE("NV returns to zero")
+	{
+		setNV(v, 0);
+		CHECK(step(v) == 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+	}
+	SUBCASE("desk released")
+	{
+		REQUIRE(v.CabDeactivisation(true));
+		CHECK(v.SpeedCtrlValue == 0.0);
+		CHECK_FALSE(v.IsSpeedCtrlEngaged());
+		v.SpeedCtrlInc();
+		CHECK(v.SpeedCtrlValue == 0.0);
+	}
+}
+
+TEST_CASE("EM10 - UPZ resumes its speed error integral and rejects invalid settings")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepare(v);
+	REQUIRE(v.DirectionForward());
+	setNV(v, 10);
+	REQUIRE(v.IncMainCtrl(14));
+	v.SetSpeedForTest(9.5);
+	step(v, 2.0);
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	REQUIRE(saved.value("em10upz", 0.0) > 0.0);
+	auto const expected{step(v)};
+	setNV(v, 60);
+	step(v, 3.0);
+	v.SnapshotLoad(saved);
+	CHECK(v.SpeedCtrlValue == 10.0);
+	CHECK(step(v) == doctest::Approx(expected));
+	saved.set("em10upz", 2.0);
+	v.SnapshotLoad(saved);
+	v.SetSpeedForTest(10.0);
+	CHECK(step(v) == 0.0);
+	saved.set("speedctrl", 9.0);
+	saved.set("speedctrlstate", 9); // cruise active with train brake intervention
+	v.SnapshotLoad(saved);
+	CHECK_FALSE(v.IsSpeedCtrlEngaged());
+	CHECK_FALSE(v.SpeedCtrlUnit.BrakeIntervention);
+	CHECK(v.SpeedCtrlValue == 0.0);
+	CHECK(step(v) == 0.0);
+}
+
+TEST_CASE("EM10 - UPZ does not wind up during a long start or wheelspin")
+{
+	physics::em10::SpeedRegulator regulator;
+	CHECK(regulator.Update(60.0, 20.0, 0.0, 155.0, false).current == 155.0);
+	CHECK(regulator.Integral() == 0.0);
+	regulator.Update(2.0, 20.0, 19.5, 155.0, false);
+	auto const holding{regulator.Integral()};
+	REQUIRE(holding > 0.0);
+	regulator.Update(5.0, 20.0, 19.5, 155.0, true);
+	CHECK(regulator.Integral() == holding);
+	REQUIRE(regulator.Restore(0.9));
+	CHECK(regulator.Update(0.01, 20.0, 21.5, 310.0, false).brake > 0.0);
+	CHECK(regulator.Integral() == 0.0);
+}
+
+TEST_CASE("EM10 - UPZ regulates a complete vehicle from a start and after lowering NV")
+{
+	auto fixture{em10Fixture()};
+	fixture.set("Wheels", "AdhesionModel", "Polach");
+	test::vehicle loco{fixture, 0.0, "test", 1};
+	auto const driver{test::driving(loco)};
+	test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "UPZ"};
+	REQUIRE(test::start_up(driver, dry));
+	test::release_brakes(driver.cab);
+	test::drive(driver, dry, 30.0);
+	REQUIRE(loco->DirectionBackward());
+	REQUIRE(loco->SetEM10GroupContactors(true));
+	REQUIRE(loco->DirectionForward());
+	REQUIRE(loco->DirectionForward());
+	setNV(driver.cab, 20);
+	REQUIRE(loco->IncMainCtrl(7));
+	test::drive(driver, dry, 1.0);
+	REQUIRE(loco->IsSpeedCtrlEngaged());
+	CHECK(loco->ShowCurrent(1) > 0.0);
+	test::drive(driver, dry, 44.0);
+	CHECK(loco->IsSpeedCtrlEngaged());
+	CHECK(std::abs(loco->Vel - 20.0) < 0.25);
+	setNV(driver.cab, 8);
+	test::drive(driver, dry, 1.0);
+	CHECK(loco->brakes.electrodynamic.on);
+	CHECK(loco->brakes.cylinderPressure < 0.05);
+	CHECK(loco->EM10Brake().supplement == 0.0);
+	test::drive(driver, dry, 44.0);
+	CHECK(std::abs(loco->Vel - 8.0) < 0.25);
+	CHECK(loco->MainCtrlPos() == 7);
+	loco->BrakeLevelSet(loco->brakes.driverValve->GetPos(bh_MB) + 1.0);
+	test::drive(driver, dry, 0.5);
+	CHECK_FALSE(loco->IsSpeedCtrlEngaged());
+	CHECK(loco->ShowCurrent(1) == 0.0);
 }

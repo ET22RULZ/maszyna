@@ -958,6 +958,8 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 	fizTables() = {};
 	if (em10Circuit)
 	{
+		SpeedCtrlValue = 0.0;
+		SpeedCtrlUnit.IsActive = false;
 		brakes.electrodynamic.splitFromPneumatic = false;
 		brakes.electrodynamic.controllerPosition = 0.0;
 		brakes.electrodynamic.on = false;

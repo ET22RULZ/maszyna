@@ -722,6 +722,7 @@ struct physics::Vehicle::snapshot_members
 				numbers.insert(numbers.end(), {group.reference, group.current, group.duty, group.moment[0], group.moment[1]});
 			}
 			Entry.set_numbers("em10pt", numbers);
+			Entry.set("em10upz", V.em10Regulator.Integral());
 			auto const &pairs{V.em10Circuit->Branches()};
 			Entry.set_numbers("em10slip", std::array{pairs[0].slipping ? 1.0 : 0.0, pairs[1].slipping ? 1.0 : 0.0});
 			auto const &ed{V.em10Brake};
@@ -1044,6 +1045,21 @@ struct physics::Vehicle::snapshot_members
 			speedctrl.BrakeInterventionUnbraking = (state & 32) != 0;
 			speedctrl.Standby = (state & 64) != 0;
 			speedctrl.Parking = (state & 128) != 0;
+		}
+		if (V.em10Circuit)
+		{
+			speedctrl.BrakeIntervention = false;
+			V.em10Regulator.Reset();
+			if (!em10::SpeedRegulator::ValidTarget(V.SpeedCtrlValue))
+			{
+				Entry.refuse("speedctrl", "invalid NV speed");
+				V.SpeedCtrlValue = 0.0;
+				V.SpeedCtrlUnit.IsActive = false;
+			}
+			else if (!V.em10Regulator.Restore(Entry.value("em10upz", 0.0)))
+			{
+				Entry.refuse("em10upz", "invalid UPZ integral");
+			}
 		}
 		Entry.get("speedctrlvelocity", speedctrl.DesiredVelocity);
 		Entry.get("speedctrlpower", speedctrl.DesiredPower);

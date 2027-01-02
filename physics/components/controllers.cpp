@@ -1378,11 +1378,20 @@ bool physics::Vehicle::IsSpeedCtrlSeparate() const
 
 bool physics::Vehicle::IsSpeedCtrlEngaged() const
 {
+	if (em10Circuit)
+	{
+		return SpeedCtrlUnit.IsActive;
+	}
 	return IsSpeedCtrlSeparate() ? SpeedCtrlUnit.IsActive : scndCtrlPos > 0;
 }
 
 bool physics::Vehicle::SpeedCtrlSwitch(bool const State)
 {
+	if (em10Circuit)
+	{
+		// UPZ is selected mechanically by NK. The generic cruise switch cannot move it.
+		return false;
+	}
 	if (false == IsSpeedCtrlSeparate())
 	{
 		return State ? IncScndCtrl(1) : DecScndCtrl(2);
@@ -1416,8 +1425,29 @@ void physics::Vehicle::SpeedCtrlButton(int button)
 	}
 }
 
+namespace
+{
+void stepNV(physics::em10::SpeedRegulator &regulator, double &target, int const direction)
+{
+	auto const next{physics::em10::SpeedRegulator::Step(target, direction)};
+	if (next != target)
+	{
+		regulator.Reset();
+		target = next;
+	}
+}
+} // namespace
+
 void physics::Vehicle::SpeedCtrlInc()
 {
+	if (em10Circuit)
+	{
+		if (CabActive != 0)
+		{
+			stepNV(em10Regulator, SpeedCtrlValue, 1);
+		}
+		return;
+	}
 	if (speedCtrl && IsSpeedCtrlEngaged())
 	{
 		double x = floor(SpeedCtrlValue / SpeedCtrlUnit.VelocityStep) + 1.0;
@@ -1427,6 +1457,14 @@ void physics::Vehicle::SpeedCtrlInc()
 
 void physics::Vehicle::SpeedCtrlDec()
 {
+	if (em10Circuit)
+	{
+		if (CabActive != 0)
+		{
+			stepNV(em10Regulator, SpeedCtrlValue, -1);
+		}
+		return;
+	}
 	if (speedCtrl && IsSpeedCtrlEngaged())
 	{
 		double x = ceil(SpeedCtrlValue / SpeedCtrlUnit.VelocityStep) - 1.0;

@@ -48,6 +48,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/components/dieselelectricmaincircuit.h"
 #include "physics/components/em10/tractioncircuit.h"
 #include "physics/components/em10/switchgear.h"
+#include "physics/components/em10/speedregulator.h"
 #include "physics/components/em10/rheostaticbrake.h"
 #include "physics/components/shuntresistancerelay.h"
 #include "physics/components/dieselcooling.h"
@@ -2287,6 +2288,7 @@ class Vehicle
 	MotorDisconnector motorDisconnector; // running on part of the motors, PoweredAxlesEmergency
 	DieselGovernor dieselGovernor; // the engine's governor of DieselTorqueModel=Yes
 	em10::Switchgear em10Switchgear;
+	em10::SpeedRegulator em10Regulator;
 	em10::RheostaticBrake em10Brake;
 	std::optional<em10::TractionCircuit> em10Circuit;
 	DieselElectricCircuitSlot dieselMainCircuit; // the main circuit of a diesel-electric by its own parts, if it has one

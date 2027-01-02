@@ -58,12 +58,47 @@ ST1 and ST2, PT2 feeds ST3 and ST4.
 | T2 | -3 | PT1 | PT2 |
 | T1 | -4 | PT2 | PT1 |
 
-PA and TA have no automatic current order yet. Manual brake requests still work.
 WG is modelled as a common holding circuit with the individual SG permissions
 selected by NK. Opening WS, losing supply or dropping the existing contactor
 interlock releases the latch. A new WG command is then required. The model
 uses the vehicle's configured fan interlock. Independent PN and OS faults
 and their reset circuits still need dedicated inputs.
+
+## UPZ speed control
+
+The 405E contact programme and DTR volume I, III N section 3.12 give NV
+twenty positions. On an active desk use `speedcontrolincrease` and
+`speedcontroldecrease` to move one stop per press. The speeds in km/h are
+0, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 30, 40, 50, 60, 70 and 80.
+NV can be preset in manual control. The cab dictionary exposes the target
+in `speedctrl` and UPZ engagement in `speedctrlactive`. NK selects UPZ.
+The generic cruise switch and its train brake intervention are disabled.
+
+1. With WG latched and NJH at zero, select PA or TA and a positive NV.
+2. Advance NJH to set the current ceiling per group. UPZ can order traction,
+   coast or rheostatic braking within that limit. Reducing NV on the move
+   can bring in ED. UPZ never requests pneumatic supplementation, even
+   when ED cannot hold the target (III N section 3.10).
+3. Return NJH to zero to coast. This retains NV and permits a change to
+   manual control in the same direction. Releasing the desk clears NV.
+   The model also treats NV zero as coast pending confirmation of that stop.
+
+Manual NJH braking, the independent brake, a service application at the
+train valve, an EStED pilot demand or cylinder pressure above 1.45 bar
+(PHS, III N, PDF page 31) suspend UPZ. Loss of traction permission also
+resets the regulator. The driver can still request blended braking.
+
+The DTR describes RUPZ signals. The following control law is provisional.
+The simulation uses vehicle speed and a PI regulator with proportional gain
+0.30 per km/h and integral gain 0.04 per km/h per second. Its signed output
+is a fraction of 310 A in traction or of full ED demand in braking, bounded
+by the NJH fraction. If the interpolated ED armature current still exceeds
+the ceiling, field current and force fall in the same proportion. Integration
+is limited to errors within 1 km/h and pauses during wheelspin or saturation
+in the direction of the error. A change of NV clears the integral, as does
+an error outside that band opposing the stored effort. Snapshots save it
+under `em10upz` alongside the existing `speedctrl` and `speedctrlstate`.
+The insufficient ED warning and individual speed sensor faults are pending.
 
 ## Filter and traction release
 
@@ -186,7 +221,7 @@ the delivered ED force against each request and the air system takes the
 larger residual. Below 2 km/h or on losing supply the full request passes
 to air. This assumes a linear force-to-pressure conversion and has yet
 to be calibrated with the EM10 rigging. The local valve does not vent
-the brake pipe. Automatic braking by UPZ is still pending.
+the brake pipe.
 
 ## Electrical model
 
@@ -254,4 +289,4 @@ The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
 Filter discharge and LF dynamics, dedicated protections, ED slide current regulation,
-excitation losses, PHED calibration, UPZ and multiple working remain separate steps.
+excitation losses, PHED and UPZ calibration and multiple working remain separate steps.

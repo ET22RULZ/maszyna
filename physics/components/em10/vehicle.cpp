@@ -103,6 +103,12 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 		ErrorLog("FilterCapacitance must be positive in farads");
 		return false;
 	}
+	// NK and NV replace the optional cruise control used by other drives.
+	speedCtrl = false;
+	SpeedCtrlUnit.BrakeIntervention = false;
+	SpeedCtrlValue = 0.0;
+	SpeedCtrlUnit.IsActive = false;
+	em10Regulator.Reset();
 	// The negative side of jointctrl operates the NJH cam. Leave the separate air brake independent.
 	brakes.electrodynamic.splitFromPneumatic = true;
 	brakes.electrodynamic.controllerPositions = em10::RheostaticBrake::positions;
@@ -152,17 +158,31 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	auto const blend{brakes.config.distributorType == TBrakeValve::EStED && brakes.distributor && maximum > 0.0};
 	auto const pilot{blend ? brakes.distributor->GetEDBCP() : 0.0};
 	auto const train{pilot > 0.05 ? std::min(pilot / maximum, 1.0) : 0.0};
-	auto const demand{std::max(local, train)};
 	auto const supplied{DirAbsolute != 0 && gear.selector * DirActive > 0 && ready && gear.bypass && gear.armed};
 	auto const selected{em10Switchgear.Groups(CabActive)};
-	// The pressure switch inhibits motoring. ED must remain available while air supplements it.
-	auto const active{MotorConnectorsCheck() && supplied && notch > 0 && DynamicBrakeRatio() == 0.0 && demand == 0.0 &&
-	                  !brakes.electrodynamic.on && !em10Brake.sh[0] && !em10Brake.sh[1] && !em10Switchgear.Automatic()};
+	auto const limit{notch > 0 ? circuit.config.notchCurrents[notch - 1] : 0.0};
+	auto const automatic{em10Switchgear.Automatic()};
+	auto const &groups{circuit.Branches()};
+	// PHS closes above 0.145 MPa. Residual cylinder pressure after release
+	// can persist long after the driver's demand and pilot pressure have gone.
+	constexpr double phs{1.45}; // bar
+	auto const service{HasDriverCab() && brakes.driverValve && brakes.HandlePosition() >= brakes.driverValve->GetPos(bh_MB)};
+	auto const manualBrake{service || train > 0.0 || DynamicBrakeRatio() > 0.0 || brakes.IndependentPosition() > 0.0 || brakes.cylinderPressure > phs};
+	auto const permitted{MotorConnectorsCheck()};
+	SpeedCtrlUnit.IsActive = automatic && supplied && permitted && !pulleeMode && !manualBrake && notch > 0 &&
+	                         SpeedCtrlValue > 0.0 && em10::SpeedRegulator::ValidTarget(SpeedCtrlValue);
+	auto const upz{em10Regulator.Update(dt, SpeedCtrlValue, Vel, SpeedCtrlUnit.IsActive ? limit : 0.0,
+	                                   groups[0].slipping || groups[1].slipping)};
+	auto const current{automatic ? upz.current : limit};
+	auto const demand{std::max({local, train, upz.brake})};
+	// The pressure switch inhibits motoring. Driver ED remains available while air supplements it.
+	auto const active{permitted && supplied && current > 0.0 && DynamicBrakeRatio() == 0.0 && demand == 0.0 &&
+	                  !brakes.electrodynamic.on && !em10Brake.sh[0] && !em10Brake.sh[1]};
 	MainCtrlActualPos = active ? notch : 0;
 
 	auto const slips{wheelsetAdhesion.config.enabled ? wheelsetAdhesion.SlipVelocities() : std::span<double const>{}};
 	auto const ratio{2.0 * Transmision.Ratio / wheelDiameter};
-	em10::TractionCircuit::Inputs inputs{dt, gear.voltage, active ? circuit.config.notchCurrents[notch - 1] : 0.0,
+	em10::TractionCircuit::Inputs inputs{dt, gear.voltage, active ? current : 0.0,
 	                                      active ? selected : std::array<bool, 2>{}};
 	// Polach supplies four rim speeds. With the common wheel model both PTs
 	// see the same slip, including when all axles spin together.
@@ -180,7 +200,6 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	}
 	circuit.Update(inputs);
 
-	auto const &groups{circuit.Branches()};
 	// PCB is a common request to the directional sand valves. A slide under
 	// braking can request sand too, independently of the motoring regulator.
 	auto const brakingSlide{supplied && (demand > 0.0 || brakes.cylinderPressure > 0.0) && slide > WheelsetAdhesion::slipVelocity};
@@ -192,6 +211,15 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	auto const motoring{std::max(groups[0].current, groups[1].current)};
 	auto const canBrake{supplied && motoring == 0.0 && !pulleeMode};
 	em10Brake.Update(Vel, demand, canBrake ? selected : std::array<bool, 2>{});
+	// The automatic order is ED only. Limit the interpolated operating point
+	// to NJH current as well. Only driver demands can ask for make-up air.
+	if (upz.brake > 0.0 && em10Brake.armature > limit)
+	{
+		auto const scale{limit / em10Brake.armature};
+		em10Brake.armature = limit;
+		em10Brake.field *= scale;
+		em10Brake.force *= scale;
+	}
 	auto const delivered{em10Brake.force / em10::RheostaticBrake::maximumForce};
 	em10Brake.supplement = std::max(0.0, local - delivered);
 	if (blend)

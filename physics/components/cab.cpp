@@ -167,6 +167,9 @@ bool physics::Vehicle::CabDeactivisation(bool const Enforce)
 		if (em10Circuit)
 		{
 			em10Switchgear.Neutral();
+			SpeedCtrlValue = 0.0;
+			SpeedCtrlUnit.IsActive = false;
+			em10Regulator.Reset();
 			DynamicBrakeLevelSet(0.0);
 			SetEM10GroupContactors(false);
 		}
