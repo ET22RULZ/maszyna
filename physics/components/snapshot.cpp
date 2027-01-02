@@ -731,6 +731,10 @@ struct physics::Vehicle::snapshot_members
 			auto const &gear{V.em10Switchgear.Status()};
 			Entry.set_numbers("em10sg", std::array{static_cast<double>(gear.selector), gear.voltage, gear.bypass ? 1.0 : 0.0, gear.armed ? 1.0 : 0.0,
 			                                     gear.pn[0] ? 1.0 : 0.0, gear.pn[1] ? 1.0 : 0.0, gear.nul ? 1.0 : 0.0});
+			Entry.set_numbers("em10cool", std::array{static_cast<double>(gear.paw), static_cast<double>(gear.fans), gear.seriesElapsed,
+			                                       gear.sg[0] ? 1.0 : 0.0, gear.sg[1] ? 1.0 : 0.0,
+			                                       gear.osOpen[0] ? 1.0 : 0.0, gear.osOpen[1] ? 1.0 : 0.0,
+			                                       gear.fanCutout[0] ? 1.0 : 0.0, gear.fanCutout[1] ? 1.0 : 0.0});
 		}
 		capture_selective(Entry, V);
 	}
@@ -879,6 +883,37 @@ struct physics::Vehicle::snapshot_members
 		Entry.refuse("em10ed", "invalid brake contacts, currents, force or air demand");
 	}
 
+	static bool read_em10_cooling(Vehicle const &V, snap::record const &Entry, em10::Switchgear::State &state)
+	{
+		using Gear = em10::Switchgear;
+		if (!Entry.find("em10cool"))
+		{
+			// A legacy save has no series start or PAW. Require a new start
+			// when the definition now calls for the fan interlock.
+			state.armed = state.armed && !V.em10Switchgear.config.motorBlowers;
+			state.sg = {state.armed && !state.pn[0], state.armed && !state.pn[1]};
+			return true;
+		}
+		auto const values{Entry.numbers("em10cool")};
+		if (values.size() != 9)
+		{
+			return false;
+		}
+		auto const paw{snap::whole_number(values[0], 0, static_cast<int>(Gear::Paw::mw2))};
+		auto const fans{snap::whole_number(values[1], 0, static_cast<int>(Gear::Fans::mw2))};
+		if (!paw || !fans || !std::ranges::all_of(std::span{values}.subspan(3), [](double value) { return value == 0.0 || value == 1.0; }))
+		{
+			return false;
+		}
+		state.paw = static_cast<Gear::Paw>(*paw);
+		state.fans = static_cast<Gear::Fans>(*fans);
+		state.seriesElapsed = values[2];
+		state.sg = {values[3] != 0.0, values[4] != 0.0};
+		state.osOpen = {values[5] != 0.0, values[6] != 0.0};
+		state.fanCutout = {values[7] != 0.0, values[8] != 0.0};
+		return V.lineBreaker.IsClosed() || (state.fans == Gear::Fans::off && !state.armed);
+	}
+
 	static void restore_em10_switchgear(Vehicle &V, snap::record const &Entry)
 	{
 		auto const values{Entry.numbers("em10sg")};
@@ -896,8 +931,9 @@ struct physics::Vehicle::snapshot_members
 					state.pn = {values[4] != 0.0, values[5] != 0.0};
 					state.nul = values[6] != 0.0;
 				}
-				if (!(state.nul && V.lineBreaker.IsClosed()) && V.em10Switchgear.Restore(state))
+				if (!(state.nul && V.lineBreaker.IsClosed()) && read_em10_cooling(V, Entry, state) && V.em10Switchgear.Restore(state))
 				{
+					V.syncEM10Blowers();
 					return;
 				}
 			}
@@ -905,13 +941,14 @@ struct physics::Vehicle::snapshot_members
 		em10::Switchgear::State fallback{V.DirActive};
 		if (Entry.find("em10sg"))
 		{
-			Entry.refuse("em10sg", "invalid NK position, filter, contactors or protective relays");
+			Entry.refuse("em10sg", "invalid NK position, filter, cooling, contactors or protective relays");
 			// A damaged protection record must not silently release either branch.
 			fallback.nul = true;
 			fallback.pn = {true, true};
 			V.lineBreaker.Open();
 		}
 		V.em10Switchgear.Restore(fallback);
+		V.syncEM10Blowers();
 		V.lineContactors.Open();
 	}
 

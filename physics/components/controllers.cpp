@@ -934,6 +934,11 @@ bool physics::Vehicle::LineContactorsInterlockReleased() const
 		// the converter of this very vehicle, not the 110 V of the trainset: a section with its fans off doesn't start
 		return converter.IsRunning();
 	case line_contactors_interlock::motor_blowers:
+		if (em10Circuit)
+		{
+			// Each SG requires its own cooling path. The other group may run alone.
+			return em10Switchgear.VentilationReady();
+		}
 		return std::ranges::all_of(MotorBlowers, [this](auto const &Blower) {
 			if (Blower.min_start_velocity < 0)
 			{

@@ -10,6 +10,7 @@ http://mozilla.org/MPL/2.0/.
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 namespace physics::em10
 {
@@ -23,9 +24,13 @@ class Switchgear
 	{
 		double resistance{100.0}; // RF1 + RF2 [ohm], provisional
 		double capacitance{0.005}; // CF [F], provisional
+		bool motorBlowers{}; // LineContactorsInterlock=MotorBlowers
 	};
 	Config config;
 
+	enum class Paw { both, mw1, mw2 };
+	enum class Fans { off, series, parallel, mw1, mw2 };
+	static constexpr double seriesTime{1.0}; // provisional PSRW1 transfer time [s]
 	struct State
 	{
 		int selector{}; // T1, T2, TA, T1.2, 0, P1.2, PA, P2, P1 (-4..4)
@@ -34,12 +39,24 @@ class Switchgear
 		bool armed{}; // WG holding circuit
 		std::array<bool, 2> pn{}; // SG cutout for each physical pair
 		bool nul{}; // converter trip holding WS open
+		std::array<bool, 2> sg{}; // WG holding paths, before NK selection
+		std::array<bool, 2> osOpen{};
+		std::array<bool, 2> fanCutout{};
+		Paw paw{Paw::both};
+		Fans fans{Fans::off};
+		double seriesElapsed{};
 	};
 	State const &Status() const { return state; }
 	bool Restore(State const &saved);
 	bool StepSelector(int step, double speed, bool currentFlowing);
 	void Neutral() { state.selector = 0; }
 	bool SetGroups(bool close, bool permitted);
+	bool SelectPaw(Paw position);
+	bool ToggleDisconnector(std::size_t pair);
+	bool ToggleFanCutout(std::size_t pair);
+	void UpdateFans(double dt, bool supply, bool start, bool stop);
+	std::array<bool, 2> RunningFans() const;
+	bool VentilationReady() const;
 	std::array<bool, 2> Groups(int cab) const;
 	static constexpr double groupPickup{450.0}; // PN1 and PN2 [A]
 	static constexpr double converterPickup{400.0}; // provisional, below PN [A]
@@ -51,6 +68,8 @@ class Switchgear
 	double UpdateFilter(double dt, double supply); // mean charging current [A]
 
   private:
+	std::array<bool, 2> availableGroups() const;
+	void dropUncooledGroups();
 	State state;
 };
 

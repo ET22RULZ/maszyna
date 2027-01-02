@@ -34,4 +34,11 @@ TEST_CASE("commands: the descriptions stand in the order of the commands") {
 	CHECK(simulation::commandMap.at("modernlightdimmerdecrease") == user_command::modernlightdimmerdecrease);
 	CHECK(simulation::commandMap.at("modernlightdimmerincrease") == user_command::modernlightdimmerincrease);
 	CHECK(simulation::commandMap.at("tempomatdisable") == user_command::tempomatdisable);
+	CHECK(simulation::commandMap.at("em10pawboth") == user_command::em10pawboth);
+	CHECK(simulation::commandMap.at("em10pawmw1") == user_command::em10pawmw1);
+	CHECK(simulation::commandMap.at("em10pawmw2") == user_command::em10pawmw2);
+	CHECK(simulation::commandMap.at("em10os1toggle") == user_command::em10os1toggle);
+	CHECK(simulation::commandMap.at("em10os2toggle") == user_command::em10os2toggle);
+	CHECK(simulation::commandMap.at("em10mw1cutouttoggle") == user_command::em10mw1cutouttoggle);
+	CHECK(simulation::commandMap.at("em10mw2cutouttoggle") == user_command::em10mw2cutouttoggle);
 }

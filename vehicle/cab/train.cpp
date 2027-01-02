@@ -337,6 +337,17 @@ std::shared_ptr<dictionary_source> TTrain::GetTrainState(dictionary_source const
 		dict->insert("em10_pn1", gear.pn[0]); // LU5
 		dict->insert("em10_pn2", gear.pn[1]); // LU6
 		dict->insert("em10_nul", gear.nul);
+		auto const groups{controlled->EM10Switchgear().Groups(controlled->CabActive)};
+		dict->insert("em10_sg1", groups[0]);
+		dict->insert("em10_sg2", groups[1]);
+		dict->insert("em10_os1_open", gear.osOpen[0]);
+		dict->insert("em10_os2_open", gear.osOpen[1]);
+		dict->insert("em10_paw", static_cast<int>(gear.paw));
+		dict->insert("em10_mw1", controlled->MotorBlowers[VehicleEnd::front].is_active);
+		dict->insert("em10_mw2", controlled->MotorBlowers[VehicleEnd::rear].is_active);
+		dict->insert("em10_mw1_cutout", gear.fanCutout[0]);
+		dict->insert("em10_mw2_cutout", gear.fanCutout[1]);
+		dict->insert("em10_mw_series", gear.fans == physics::em10::Switchgear::Fans::series);
 	}
 	dict->insert("epfuse", occupied->EpFuse());
 	dict->insert("power_drawn", occupied->EnergyMeter.first);

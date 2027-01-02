@@ -355,6 +355,21 @@ void updateFanRevolutions(physics::cooling_fan &fan, double const enrot, double 
 
 void physics::Vehicle::MotorBlowersCheck(double const Timestep)
 {
+	if (em10Circuit && em10Switchgear.config.motorBlowers)
+	{
+		auto const &front{MotorBlowers[VehicleEnd::front]};
+		auto const &rear{MotorBlowers[VehicleEnd::rear]};
+		auto const supply{MainCircuitPowered() && MotorBlowerPowerIsAvailable(front) && front.start_type != start_t::disabled};
+		auto const start{front.start_type != start_t::manual || front.is_enabled || rear.is_enabled};
+		em10Switchgear.UpdateFans(Timestep, supply, start, front.is_disabled || rear.is_disabled);
+		syncEM10Blowers();
+		for (auto &fan : MotorBlowers)
+		{
+			updateFanRevolutions(fan, enrot, Timestep);
+		}
+		return;
+	}
+
 	// activation check
 	for (auto &blower : MotorBlowers)
 	{
@@ -410,6 +425,11 @@ bool physics::Vehicle::MotorBlowersSwitch(bool State, VehicleEnd const Side, ran
 	bool const initialstate{fan.is_enabled};
 
 	fan.is_enabled = State;
+	if (State && em10Circuit && em10Switchgear.config.motorBlowers)
+	{
+		// DSW and DWW can be pressed and released within a single physics step.
+		MotorBlowersCheck(0.0);
+	}
 
 	if (Notify != range_t::local)
 	{
@@ -435,6 +455,11 @@ bool physics::Vehicle::MotorBlowersSwitchOff(bool State, VehicleEnd const Side, 
 	bool const initialstate{fan.is_disabled};
 
 	fan.is_disabled = State;
+	if (State && em10Circuit && em10Switchgear.config.motorBlowers)
+	{
+		// DSW and DWW can be pressed and released within a single physics step.
+		MotorBlowersCheck(0.0);
+	}
 
 	if (Notify != range_t::local)
 	{

@@ -1262,3 +1262,255 @@ TEST_CASE("EM10 - a complete vehicle can restart on PT1 after a PT2 trip")
 	CHECK(loco->ShowCurrent(2) == 0.0);
 	CHECK(loco->EM10Switchgear().Status().pn[1]);
 }
+
+namespace
+{
+using EM10Gear = physics::em10::Switchgear;
+
+void prepareBlowers(physics::Vehicle &v)
+{
+	auto text{definition("DCControl=Thyristor MotorBlowersSpeed=-1300")};
+	text.insert(text.size() - 1, " MotorBlowersStart=Manual LineContactorsInterlock=MotorBlowers");
+	REQUIRE(v.LoadFIZ_Text(text));
+	REQUIRE(v.CheckLocomotiveParameters(false, 1));
+	v.CabActive = 1;
+	v.lineBreaker.Close();
+	v.protection.config.hasPressureSwitch = false;
+	v.pantographCircuit.SetSupplyVoltage(3000.0);
+	step(v, 1.0);
+	REQUIRE(v.EM10Switchgear().config.motorBlowers);
+}
+
+void pulseBlowers(physics::Vehicle &v)
+{
+	REQUIRE(v.MotorBlowersSwitch(true, VehicleEnd::front));
+	REQUIRE(v.MotorBlowersSwitch(false, VehicleEnd::front));
+}
+} // namespace
+
+TEST_CASE("EM10 - a DSW pulse starts MW1 and MW2 in series and WG waits for parallel")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepareBlowers(v);
+	auto const &gear{v.EM10Switchgear().Status()};
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	pulseBlowers(v);
+	v.MotorBlowersCheck(0.75);
+	CHECK(gear.fans == EM10Gear::Fans::series);
+	CHECK(v.MotorBlowers[VehicleEnd::front].is_active);
+	CHECK(v.MotorBlowers[VehicleEnd::rear].is_active);
+	CHECK_FALSE(v.SelectEM10Paw(EM10Gear::Paw::mw1));
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	v.MotorBlowersCheck(0.25);
+	CHECK(gear.fans == EM10Gear::Fans::parallel);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	CHECK(gear.sg[0]);
+	CHECK(gear.sg[1]);
+	REQUIRE(v.MotorBlowersSwitchOff(true, VehicleEnd::front));
+	REQUIRE(v.MotorBlowersSwitchOff(false, VehicleEnd::front));
+	CHECK(gear.fans == EM10Gear::Fans::off);
+	CHECK_FALSE(gear.armed);
+	CHECK_FALSE(v.lineContactors.IsClosed());
+	pulseBlowers(v);
+	v.MotorBlowersCheck(1.0);
+	CHECK_FALSE(gear.armed);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	REQUIRE(v.MainSwitch(false));
+	CHECK_FALSE(gear.armed);
+	CHECK(gear.fans == EM10Gear::Fans::off);
+	CHECK_FALSE(v.MotorBlowers[VehicleEnd::front].is_active);
+}
+
+TEST_CASE("EM10 - loss of line voltage drops MW and SG with the breaker held closed")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepareBlowers(v);
+	v.lineBreaker.config.pantographsRequireIt = true;
+	pulseBlowers(v);
+	v.MotorBlowersCheck(1.0);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	v.pantographCircuit.SetSupplyVoltage(0.0);
+	step(v);
+	auto const &gear{v.EM10Switchgear().Status()};
+	REQUIRE(v.lineBreaker.IsClosed());
+	CHECK_FALSE(gear.armed);
+	CHECK_FALSE(v.MotorBlowers[VehicleEnd::front].is_active);
+	CHECK_FALSE(v.MotorBlowers[VehicleEnd::rear].is_active);
+	pulseBlowers(v);
+	CHECK(gear.fans == EM10Gear::Fans::off);
+	v.pantographCircuit.SetSupplyVoltage(3000.0);
+	step(v, 1.0);
+	v.MotorBlowersCheck(1.0);
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	pulseBlowers(v);
+	v.MotorBlowersCheck(1.0);
+	CHECK_FALSE(gear.armed);
+	CHECK(v.SetEM10GroupContactors(true));
+}
+
+TEST_CASE("EM10 - an open series circuit needs the correct PAW selection for an emergency start")
+{
+	for (auto const failed : VehicleEnds)
+	{
+		auto const first{failed == VehicleEnd::front};
+		CAPTURE(first);
+		physics::Vehicle v{0.0, "em10", "test", 1};
+		prepareBlowers(v);
+		pulseBlowers(v);
+		v.MotorBlowersCheck(0.5);
+		REQUIRE(v.ToggleEM10FanCutout(failed));
+		auto const &gear{v.EM10Switchgear().Status()};
+		CHECK(gear.fans == EM10Gear::Fans::off);
+		CHECK(gear.seriesElapsed == 0.0);
+		pulseBlowers(v);
+		v.MotorBlowersCheck(2.0);
+		CHECK_FALSE(v.SetEM10GroupContactors(true));
+		REQUIRE(v.SelectEM10Paw(first ? EM10Gear::Paw::mw1 : EM10Gear::Paw::mw2));
+		pulseBlowers(v);
+		CHECK_FALSE(v.SetEM10GroupContactors(true));
+		REQUIRE(v.SelectEM10Paw(first ? EM10Gear::Paw::mw2 : EM10Gear::Paw::mw1));
+		pulseBlowers(v);
+		CHECK_FALSE(v.MotorBlowers[failed].is_active);
+		CHECK(v.MotorBlowers[Opposite(failed)].is_active);
+		REQUIRE(v.SetEM10GroupContactors(true));
+		REQUIRE(v.DirectionForward());
+		REQUIRE(v.IncMainCtrl(7));
+		CHECK(step(v, 3.0) > 0.0);
+		CHECK(v.ShowCurrent(first ? 1 : 2) == 0.0);
+		CHECK(v.ShowCurrent(first ? 2 : 1) == doctest::Approx(155.0));
+	}
+}
+
+TEST_CASE("EM10 - losing MW1 in parallel drops SG1 only in traction and ED on either desk")
+{
+	for (int const desk : {1, -1})
+	{
+		physics::Vehicle v{0.0, "em10", "test", desk};
+		prepareBlowers(v);
+		v.CabActive = desk;
+		pulseBlowers(v);
+		v.MotorBlowersCheck(1.0);
+		REQUIRE(v.SetEM10GroupContactors(true));
+		REQUIRE(v.DirectionForward());
+		REQUIRE(v.IncMainCtrl(7));
+		auto const full{step(v, 3.0)};
+		REQUIRE(v.ToggleEM10FanCutout(VehicleEnd::front));
+		CHECK(step(v) == doctest::Approx(full / 2.0));
+		CHECK(v.ShowCurrent(1) == 0.0);
+		CHECK(v.ShowCurrent(2) == doctest::Approx(155.0));
+		CHECK(v.lineBreaker.IsClosed());
+		CHECK(v.lineContactors.IsClosed());
+		CHECK_FALSE(v.FuseFlagCheck());
+		REQUIRE(v.ToggleEM10FanCutout(VehicleEnd::front));
+		v.MotorBlowersCheck(2.0);
+		CHECK(step(v) == doctest::Approx(full / 2.0));
+		REQUIRE(v.DecMainCtrl(7));
+		step(v);
+		v.SetSpeedForTest(15.0 * desk);
+		REQUIRE(v.DynamicBrakeLevelSet(1.0));
+		CHECK(step(v) == doctest::Approx(-77500.0 * desk));
+		CHECK_FALSE(v.EM10Brake().sh[0]);
+		CHECK(v.EM10Brake().sh[1]);
+		CHECK(v.EM10Brake().supplement == doctest::Approx(0.5));
+		REQUIRE(v.ToggleEM10FanCutout(VehicleEnd::rear));
+		CHECK_FALSE(v.lineContactors.IsClosed());
+		CHECK(step(v) == 0.0);
+		CHECK(v.EM10Brake().supplement == 1.0);
+	}
+}
+
+TEST_CASE("EM10 - OS is a physical disconnect independent of NK and the fan cutouts")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepareBlowers(v);
+	CHECK_FALSE(v.ToggleEM10Disconnector(VehicleEnd::front));
+	REQUIRE(v.MainSwitch(false));
+	REQUIRE(v.ToggleEM10Disconnector(VehicleEnd::front));
+	REQUIRE(v.ToggleEM10Disconnector(VehicleEnd::rear));
+	v.lineBreaker.Close();
+	step(v, 1.0);
+	pulseBlowers(v);
+	v.MotorBlowersCheck(1.0);
+	CHECK_FALSE(v.SetEM10GroupContactors(true));
+	REQUIRE(v.MainSwitch(false));
+	REQUIRE(v.ToggleEM10Disconnector(VehicleEnd::rear));
+	v.lineBreaker.Close();
+	step(v, 1.0);
+	pulseBlowers(v);
+	v.MotorBlowersCheck(1.0);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.DirectionForward());
+	REQUIRE(v.DirectionForward()); // P2
+	REQUIRE(v.IncMainCtrl(7));
+	CHECK(step(v, 3.0) > 0.0);
+	CHECK(v.ShowCurrent(2) == doctest::Approx(155.0));
+	REQUIRE(v.DecMainCtrl(7));
+	step(v);
+	REQUIRE(v.DirectionForward()); // P1 is disconnected
+	REQUIRE(v.IncMainCtrl(7));
+	CHECK(step(v, 3.0) == 0.0);
+	v.SetSpeedForTest(15.0);
+	CHECK_FALSE(v.DynamicBrakeAvailable());
+}
+
+TEST_CASE("EM10 - snapshots resume a fan transfer and reject a closed SG without cooling")
+{
+	physics::Vehicle v{0.0, "em10", "test", 1};
+	prepareBlowers(v);
+	pulseBlowers(v);
+	v.MotorBlowersCheck(0.75);
+	simulation::snapshot::record saved;
+	v.SnapshotSave(saved);
+	v.MotorBlowersCheck(1.0);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	v.SnapshotLoad(saved);
+	auto const &gear{v.EM10Switchgear().Status()};
+	CHECK(gear.fans == EM10Gear::Fans::series);
+	CHECK_FALSE(gear.armed);
+	v.MotorBlowersCheck(0.25);
+	REQUIRE(v.SetEM10GroupContactors(true));
+	REQUIRE(v.ToggleEM10FanCutout(VehicleEnd::rear));
+	simulation::snapshot::record partial;
+	v.SnapshotSave(partial);
+	v.MainSwitch(false);
+	v.SnapshotLoad(partial);
+	CHECK(gear.fans == EM10Gear::Fans::mw1);
+	CHECK(gear.fanCutout[1]);
+	CHECK(gear.sg[0]);
+	CHECK_FALSE(gear.sg[1]);
+	CHECK(v.lineContactors.IsClosed());
+	partial.set_numbers("em10cool", std::array{0., 3., 0., 1., 1., 0., 0., 0., 1.});
+	v.SnapshotLoad(partial);
+	CHECK_FALSE(gear.armed);
+	CHECK_FALSE(v.lineBreaker.IsClosed());
+	CHECK_FALSE(v.lineContactors.IsClosed());
+}
+
+TEST_CASE("EM10 - full vehicle maintains UPZ on the ventilated pair after MW2 opens")
+{
+	auto fixture{em10Fixture()};
+	fixture.set("Cntrl", "LineContactorsInterlock", "MotorBlowers").set("Cntrl", "MotorBlowersStart", "Manual");
+	test::vehicle loco{fixture, 0.0, "test", 1};
+	auto const driver{test::driving(loco)};
+	test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "MW2"};
+	REQUIRE(test::start_up(driver, dry));
+	test::release_brakes(driver.cab);
+	test::drive(driver, dry, 30.0);
+	REQUIRE(loco->DirectionBackward());
+	REQUIRE(loco->SetEM10GroupContactors(true));
+	REQUIRE(loco->DirectionForward());
+	REQUIRE(loco->DirectionForward());
+	setNV(driver.cab, 20.0);
+	REQUIRE(loco->IncMainCtrl(7));
+	test::drive(driver, dry, 3.0);
+	REQUIRE(loco->ShowCurrent(2) > 0.0);
+	REQUIRE(loco->ToggleEM10FanCutout(VehicleEnd::rear));
+	test::drive(driver, dry, 1.0);
+	CHECK(loco->ShowCurrent(1) == doctest::Approx(155.0));
+	CHECK(loco->ShowCurrent(2) == 0.0);
+	test::drive(driver, dry, 42.0);
+	CHECK(loco->IsSpeedCtrlEngaged());
+	CHECK(std::abs(loco->Vel - 20.0) < 0.25);
+	CHECK(loco->ShowCurrent(2) == 0.0);
+}

@@ -441,7 +441,7 @@ that device or with the reverser).
 | `PantAutoValve` | `yes` with `Type=ezt`, else `no` | Automatic valve of the pantograph compressor |
 | `PantEPValveSpring`, `PantValveSpring` | yes | The valve goes back by a spring |
 | `PantValveSolenoid` | yes | The valve is driven electrically |
-| `LineContactorsInterlock` | none | `Converter`, `MotorBlowers`: what the line contactors need |
+| `LineContactorsInterlock` | none | `Converter`, `MotorBlowers`: what the line contactors need. See [EM10 group interlocks](em10-physics.md#traction-motor-ventilation-and-isolation) for the thyristor drive |
 | `LouvresOpenPressure` | 5 | Pressure the louvres of the fans open at [bar] |
 
 ### Table of the brake pressures

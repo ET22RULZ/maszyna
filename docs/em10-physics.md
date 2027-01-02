@@ -11,7 +11,7 @@ It omits brakes, auxiliaries, protection settings and cab data.
 Wheels: D=1.1 Axle=BoBo AdhesionModel=Polach
 Power: EnginePower=CurrentCollector
 Engine: EngineType=ElectricSeriesMotor DCControl=Thyristor Volt=3000 Trans=16:71
-Cntrl. MCPN=14 SCPN=0 EIMCtrlType=0
+Cntrl. MCPN=14 SCPN=0 EIMCtrlType=0 LineContactorsInterlock=MotorBlowers MotorBlowersStart=Manual
 ```
 
 Set a positive `PWR` in `Param.` before `Power:` and keep the vehicle's
@@ -32,7 +32,8 @@ It must be finite and non-negative.
 ## Starting and selecting groups
 
 1. Activate the desk and supply. Return NJH and NK to zero before closing WS.
-2. With the auxiliary equipment ready and both handles still at zero, press
+2. Start the motor blowers with DSW. Wait for parallel operation. With
+   the auxiliary equipment ready and both handles still at zero, press
    `motorconnectorsclose` (WG). The group circuit holds after the button is
    released. Use `motorconnectorsopen` to drop it.
 3. Move NK with `reverserincrease` or `reverserdecrease`. One step from zero
@@ -58,11 +59,60 @@ ST1 and ST2, PT2 feeds ST3 and ST4.
 | T2 | -3 | PT1 | PT2 |
 | T1 | -4 | PT2 | PT1 |
 
-WG is modelled as a common holding circuit with the individual SG permissions
-selected by NK. Opening WS, losing supply or dropping the existing contactor
-interlock releases the latch. A new WG command is then required. The model
-uses the vehicle's configured fan interlock. The two OS disconnectors and
-individual fan failures still need dedicated inputs.
+WG picks up the eligible groups. NK selects among them. Opening WS or
+losing supply releases both holding circuits. Press WG again after restoring
+the supply and restarting ventilation.
+
+## Traction motor ventilation and isolation
+
+The 405E DTR, volume I, III N sections 3.6 and 5.3.1–5.3.3 (PDF pages
+28, 40 and 43) describes the group contactors and motor blowers. The
+physical connections stay the same from both desks in either direction.
+
+| Motors | Converter | Blower | Contactor | Disconnector | Overcurrent relay |
+| --- | --- | --- | --- | --- | --- |
+| ST1, ST2 | PT1 | MW1 | SG1 | OS1 | PN1 |
+| ST3, ST4 | PT2 | MW2 | SG2 | OS2 | PN2 |
+
+On the thyristor drive, `LineContactorsInterlock=MotorBlowers` enables
+individual ventilation interlocks. Other interlock settings keep their
+existing behaviour. OS and PN apply in either case. For manual operation
+use momentary cab buttons with `MotorBlowersStart=Manual`. A maintained
+start signal can restart the fans when power returns.
+
+* With PAW in normal position, either `motorblowerstogglefront` or
+  `motorblowerstogglerear` acts as DSW. MW1 and MW2 start in series
+  and keep running after release. The model allows WG after the transfer
+  to parallel. The PSRW1 delay of **1 s** and waiting for transfer before
+  WG are provisional. Use `motorblowersdisableall` (DWW) to stop both.
+* An open fan circuit interrupts both motors in series. In parallel only
+  the affected group drops out. The healthy pair remains available for
+  traction and ED if NK selects it. Closing the cutout alone cannot pick
+  up the lost SG.
+* For emergency starting, stop both fans, release WG and return NK and
+  NJH to zero. Set PAW to the healthy fan, release DWW, press DSW and
+  then WG. The selected motor starts directly. A latched PN or open OS
+  still blocks its group. After repair repeat with PAW set to both.
+* The model accepts OS changes with WS open, WG released, both handles
+  at zero and motor currents at zero. These operating restrictions and
+  the PAW change conditions are conservative assumptions.
+
+| Command | Effect |
+| --- | --- |
+| `em10pawboth` | Select both blowers (default) |
+| `em10pawmw1`, `em10pawmw2` | Select only MW1 or only MW2 |
+| `em10os1toggle`, `em10os2toggle` | Open or close the corresponding motor disconnector |
+| `em10mw1cutouttoggle`, `em10mw2cutouttoggle` | Simulate or clear an open blower circuit |
+
+These commands have no default key bindings. The cab dictionary reports
+`em10_sg1` and `em10_sg2` after NK selection, `em10_os1_open`,
+`em10_os2_open`, `em10_mw1`, `em10_mw2`, `em10_mw_series`,
+`em10_mw1_cutout` and `em10_mw2_cutout`. The simulation encodes
+`em10_paw` as 0 for both, 1 for MW1 alone and 2 for MW2 alone.
+Snapshots store the holding circuits, PAW, OS, fan cutouts, operating
+mode and elapsed series time in `em10cool`. Older saves require a fresh
+start when the fan interlock is enabled. Fan current, motor temperature,
+contactor transients and multiple working remain outside this model.
 
 ## Overcurrent protection and restart
 
@@ -100,7 +150,7 @@ relay travel times and the detailed fault waveform.
    default when button 1 is unassigned and no other button has the NUL
    function. To map it explicitly, set e.g. `RelayResetButton2=256` in
    `Switches:` and use `universalrelayreset2`.
-3. Close WS and use WG again. A latched PN excludes its branch in traction
+3. Close WS, restart ventilation if required and use WG again. A latched PN excludes its branch in traction
    and ED, even with both groups selected. Two latched PN relays inhibit WG.
 4. To restore a branch, clear its simulated fault and release WG with the
    controllers at zero. Use `motoroverloadrelayreset` (mask 4) and press WG
@@ -337,5 +387,5 @@ when refining the field law. Do not force transitions at fixed speeds.
 The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
-Filter discharge and LF dynamics, individual fan and OS interlocks, ED slide current regulation,
+Filter discharge and LF dynamics, ED slide current regulation,
 excitation losses, PHED and UPZ calibration and multiple working remain separate steps.

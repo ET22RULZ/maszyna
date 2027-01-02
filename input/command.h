@@ -518,6 +518,14 @@ enum class user_command
 	eventkey7,
 	eventkey8,
 	eventkey9,
+	// EM10 traction motor ventilation and isolation
+	em10pawboth,
+	em10pawmw1,
+	em10pawmw2,
+	em10os1toggle,
+	em10os2toggle,
+	em10mw1cutouttoggle,
+	em10mw2cutouttoggle,
 	none = -1
 };
 

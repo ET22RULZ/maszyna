@@ -979,6 +979,7 @@ void physics::Vehicle::MainSwitch_(bool const State)
 			if (em10Circuit)
 			{
 				em10Switchgear.UpdateFilter(0.0, 0.0);
+				syncEM10Blowers();
 				lineContactors.Open();
 			}
 			// potentially knock out the pumps if their switch doesn't force them on

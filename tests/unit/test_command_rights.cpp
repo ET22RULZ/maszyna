@@ -44,7 +44,7 @@ TEST_CASE("command rights: the runs follow one another, with no command between 
 TEST_CASE("command rights: a command put between the others is noticed") {
 	// it would belong to the run around it without a word. when this fails, see that the new command is where it should be in
 	// input/commandrights.h, and only then change the number
-	CHECK(number_of(command_rights::giver::everyone) == 450);
+	CHECK(number_of(command_rights::giver::everyone) == 457);
 	CHECK(number_of(command_rights::giver::host) == 16);
 	CHECK(number_of(command_rights::giver::local) == 22);
 }
@@ -56,7 +56,7 @@ TEST_CASE("command rights: what is given to whom") {
 		CHECK(command_rights::given_by(command) == command_rights::giver::host);
 		CHECK_FALSE(command_rights::taken_from_joined(command));
 	}
-	for (auto const command : {aidriverenable, aidriverdisable, mastercontrollerincrease, trainbrakeset, hornlowactivate, radiostopsend, nearestcarcouplingincrease, dooropenleft, entervehicle, resetconsist, repaircoupler, consistreleaser, dynamicmove, genericset29, gensetdisable, etcsdmi, tempomatdisable}) {
+	for (auto const command : {aidriverenable, aidriverdisable, mastercontrollerincrease, trainbrakeset, hornlowactivate, radiostopsend, nearestcarcouplingincrease, dooropenleft, entervehicle, resetconsist, repaircoupler, consistreleaser, dynamicmove, genericset29, gensetdisable, etcsdmi, tempomatdisable, em10pawboth, em10mw2cutouttoggle}) {
 		CAPTURE(static_cast<int>(command));
 		CHECK(command_rights::taken_from_joined(command));
 	}

@@ -508,6 +508,13 @@ commanddescription_sequence const Commands_descriptions = {
     {"eventkey7", command_target::entity, command_mode::oneoff},
     {"eventkey8", command_target::entity, command_mode::oneoff},
     {"eventkey9", command_target::entity, command_mode::oneoff},
+    {"em10pawboth", command_target::vehicle, command_mode::oneoff},
+    {"em10pawmw1", command_target::vehicle, command_mode::oneoff},
+    {"em10pawmw2", command_target::vehicle, command_mode::oneoff},
+    {"em10os1toggle", command_target::vehicle, command_mode::oneoff},
+    {"em10os2toggle", command_target::vehicle, command_mode::oneoff},
+    {"em10mw1cutouttoggle", command_target::vehicle, command_mode::oneoff},
+    {"em10mw2cutouttoggle", command_target::vehicle, command_mode::oneoff},
 };
 
 // after the names in this file: made from them at the start

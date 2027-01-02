@@ -91,6 +91,7 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 		}
 	}
 	auto &filter{em10Switchgear.config};
+	filter.motorBlowers = lineContactors.config.interlock == line_contactors_interlock::motor_blowers;
 	if (engine.find(" FilterResistance=") != std::string::npos &&
 	    (!readNumber(extract_value("FilterResistance", engine), filter.resistance) || filter.resistance <= 0.0))
 	{
@@ -114,6 +115,49 @@ bool physics::Vehicle::loadEM10Circuit(std::string const &engine)
 	brakes.electrodynamic.controllerPositions = em10::RheostaticBrake::positions;
 	em10Circuit.emplace().config = config;
 	return true;
+}
+
+bool physics::Vehicle::SelectEM10Paw(em10::Switchgear::Paw const position)
+{
+	return em10Circuit && MainCtrlPos() == 0 && DynamicBrakeRatio() == 0.0 && em10Switchgear.SelectPaw(position);
+}
+
+bool physics::Vehicle::ToggleEM10Disconnector(VehicleEnd const end)
+{
+	if (!em10Circuit || lineBreaker.IsClosed() || MainCtrlPos() != 0 || DynamicBrakeRatio() != 0.0)
+	{
+		return false;
+	}
+	auto const &groups{em10Circuit->Branches()};
+	return groups[0].current == 0.0 && groups[1].current == 0.0 && em10Brake.armature == 0.0 &&
+	       em10Switchgear.ToggleDisconnector(NumberOf(end));
+}
+
+bool physics::Vehicle::ToggleEM10FanCutout(VehicleEnd const end)
+{
+	if (!em10Circuit || !em10Switchgear.ToggleFanCutout(NumberOf(end)))
+	{
+		return false;
+	}
+	syncEM10Blowers();
+	return true;
+}
+
+void physics::Vehicle::syncEM10Blowers()
+{
+	if (!em10Switchgear.config.motorBlowers)
+	{
+		return;
+	}
+	auto const running{em10Switchgear.RunningFans()};
+	for (auto const end : VehicleEnds)
+	{
+		MotorBlowers[end].is_active = running[NumberOf(end)];
+	}
+	if (!em10Switchgear.Status().armed)
+	{
+		lineContactors.Open();
+	}
 }
 
 bool physics::Vehicle::SetEM10GroupContactors(bool const close)
@@ -192,6 +236,11 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	auto const &gear{em10Switchgear.Status()};
 	auto const ready{gear.bypass};
 	auto const charging{em10Switchgear.UpdateFilter(dt, voltage)};
+	if (!(voltage > 0.0))
+	{
+		// WS can remain closed during a supply interruption.
+		syncEM10Blowers();
+	}
 	if (!gear.armed || !lineContactors.IsClosed() || FuseFlag || lineContactors.IsForcedOpen() || !LineContactorsInterlockReleased() || CabActive == 0)
 	{
 		SetEM10GroupContactors(false);

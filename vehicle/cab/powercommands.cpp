@@ -504,6 +504,39 @@ void TTrain::OnCommand_motorconnectorsclose(TTrain *Train, command_data const &C
 	}
 }
 
+void TTrain::OnCommand_em10auxiliary(TTrain *Train, command_data const &Command)
+{
+	if (Command.action != GLFW_PRESS || !Train->controlled->EM10Circuit())
+	{
+		return;
+	}
+	using enum user_command;
+	using Paw = physics::em10::Switchgear::Paw;
+	auto &vehicle{*Train->controlled};
+	switch (Command.command)
+	{
+	case em10pawboth:
+		vehicle.SelectEM10Paw(Paw::both);
+		break;
+	case em10pawmw1:
+		vehicle.SelectEM10Paw(Paw::mw1);
+		break;
+	case em10pawmw2:
+		vehicle.SelectEM10Paw(Paw::mw2);
+		break;
+	case em10os1toggle:
+	case em10os2toggle:
+		vehicle.ToggleEM10Disconnector(Command.command == em10os1toggle ? VehicleEnd::front : VehicleEnd::rear);
+		break;
+	case em10mw1cutouttoggle:
+	case em10mw2cutouttoggle:
+		vehicle.ToggleEM10FanCutout(Command.command == em10mw1cutouttoggle ? VehicleEnd::front : VehicleEnd::rear);
+		break;
+	default:
+		break;
+	}
+}
+
 void TTrain::OnCommand_motordisconnect(TTrain *Train, command_data const &Command)
 {
 
