@@ -541,6 +541,10 @@ bool physics::Vehicle::DynamicBrakeLevelSet(double Position)
 		Position = std::round(Position * positions) / positions;
 	}
 	brakes.electrodynamic.controllerPosition = std::clamp(Position, 0.0, 1.0);
+	if (em10Circuit && cabMaster && EM10Partner())
+	{
+		SendCtrlToNext(VehicleCommand::em10Brake, DynamicBrakeRatio(), CabActive);
+	}
 	return true;
 }
 

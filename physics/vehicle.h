@@ -1423,6 +1423,7 @@ class Vehicle
 	void derail_at_switch(int Side, derailment::reason Reason, std::string const &Why);
 	em10::Switchgear const &EM10Switchgear() const { return em10Switchgear; }
 	em10::RheostaticBrake const &EM10Brake() const { return em10Brake; }
+	Vehicle const *EM10Partner() const;
 	bool SetEM10GroupContactors(bool close);
 	bool SelectEM10Paw(em10::Switchgear::Paw position);
 	bool ToggleEM10Disconnector(VehicleEnd end);
@@ -2290,6 +2291,10 @@ class Vehicle
 	WheelsetAdhesion wheelsetAdhesion; // the wheelsets of AdhesionModel=Polach
 	MotorDisconnector motorDisconnector; // running on part of the motors, PoweredAxlesEmergency
 	DieselGovernor dieselGovernor; // the engine's governor of DieselTorqueModel=Yes
+	bool setEM10GroupsLocal(bool close);
+	void releaseEM10Controls();
+	bool em10Remote{};
+	em10::SpeedRegulator::Order em10UpzOrder;
 	void syncEM10Blowers();
 	bool tripEM10Protection(em10::TractionCircuit::Inputs const &inputs, double charging);
 	bool resetEM10Protection(int relays);

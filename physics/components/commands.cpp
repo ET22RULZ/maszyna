@@ -163,6 +163,28 @@ void restartTimerOnMainStep(physics::LineContactors &contactors, bool const dela
 // RunCommand() for the controllers; returns whether the command is one of them
 bool physics::Vehicle::RunControllerCommand(VehicleCommand const Command, double CValue1, double CValue2, CouplingSet const Couplertype, bool &OK)
 {
+	// A 405E has just one controlled partner. Consume these impulses here,
+	// including a rejected pickup, without replaying or forwarding them.
+	if (Command == VehicleCommand::em10Selector || Command == VehicleCommand::em10Groups || Command == VehicleCommand::em10Brake)
+	{
+		if (auto const *lead{EM10Partner()}; em10Remote && lead && CValue2 == CabActive)
+		{
+			if (Command == VehicleCommand::em10Groups)
+			{
+				setEM10GroupsLocal(CValue1 == 1.0);
+			}
+			else if (Command == VehicleCommand::em10Brake)
+			{
+				DynamicBrakeLevelSet(CValue1);
+			}
+			else if (CValue1 == lead->em10Switchgear.Status().selector)
+			{
+				stepEM10Selector(lead->em10Switchgear.Status().selector - em10Switchgear.Status().selector);
+			}
+		}
+		OK = true;
+		return true;
+	}
 	if (Command == VehicleCommand::mainController)
 	{
 		// sent as MainCtrlPosForCoupled(), passed on unchanged. an event of a scenery can give any number: the position is an
@@ -209,8 +231,11 @@ bool physics::Vehicle::RunRelaysCommand(VehicleCommand const Command, double CVa
 {
 	if (Command == VehicleCommand::direction)
 	{
-		DirActive = static_cast<int>(floor(CValue1));
-		DirAbsolute = DirActive * CabActive;
+		if (!em10Remote)
+		{
+			DirActive = static_cast<int>(floor(CValue1));
+			DirAbsolute = DirActive * CabActive;
+		}
 		OK = SendCtrlToNext(Command, CValue1, CValue2, Couplertype);
 	}
 	else if (Command == VehicleCommand::autoRelaySwitch)
@@ -271,6 +296,15 @@ bool physics::Vehicle::RunCabCommand(VehicleCommand const Command, double CValue
 		}
 		DirAbsolute = DirActive * CabActive;
 		cabMaster = false;
+		if (em10Circuit)
+		{
+			auto const paired{EM10Partner() != nullptr};
+			if (em10Remote != paired)
+			{
+				releaseEM10Controls();
+				em10Remote = paired;
+			}
+		}
 		OK = SendCtrlToNext(Command, CValue1, CValue2, Couplertype);
 	}
 	else if (Command == VehicleCommand::speedControl)
@@ -510,38 +544,22 @@ bool physics::Vehicle::RunBlowersCommand(VehicleCommand const Command, double CV
 	using enum VehicleEnd;
 	if (Command == VehicleCommand::motorBlowersFrontSwitch)
 	{
-		if (MotorBlowers[front].start_type == start_t::manual || MotorBlowers[front].start_type == start_t::manualwithautofallback)
-		{
-			// automatic device ignores 'manual' state commands
-			MotorBlowers[front].is_enabled = CValue1 == 1;
-		}
+		MotorBlowersSwitch(CValue1 == 1, front, range_t::local);
 		OK = SendCtrlToNext(Command, CValue1, CValue2, Couplertype);
 	}
 	else if (Command == VehicleCommand::motorBlowersFrontSwitchOff)
 	{
-		if (MotorBlowers[front].start_type == start_t::manual || MotorBlowers[front].start_type == start_t::manualwithautofallback)
-		{
-			// automatic device ignores 'manual' state commands
-			MotorBlowers[front].is_disabled = CValue1 == 1;
-		}
+		MotorBlowersSwitchOff(CValue1 == 1, front, range_t::local);
 		OK = SendCtrlToNext(Command, CValue1, CValue2, Couplertype);
 	}
 	else if (Command == VehicleCommand::motorBlowersRearSwitch)
 	{
-		if (MotorBlowers[rear].start_type == start_t::manual || MotorBlowers[rear].start_type == start_t::manualwithautofallback)
-		{
-			// automatic device ignores 'manual' state commands
-			MotorBlowers[rear].is_enabled = CValue1 == 1;
-		}
+		MotorBlowersSwitch(CValue1 == 1, rear, range_t::local);
 		OK = SendCtrlToNext(Command, CValue1, CValue2, Couplertype);
 	}
 	else if (Command == VehicleCommand::motorBlowersRearSwitchOff)
 	{
-		if (MotorBlowers[rear].start_type == start_t::manual || MotorBlowers[rear].start_type == start_t::manualwithautofallback)
-		{
-			// automatic device ignores 'manual' state commands
-			MotorBlowers[rear].is_disabled = CValue1 == 1;
-		}
+		MotorBlowersSwitchOff(CValue1 == 1, rear, range_t::local);
 		OK = SendCtrlToNext(Command, CValue1, CValue2, Couplertype);
 	}
 	else if (Command == VehicleCommand::compartmentLightsSwitch)

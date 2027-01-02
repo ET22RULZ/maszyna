@@ -10,6 +10,7 @@ http://mozilla.org/MPL/2.0/.
 #include "stdafx.h"
 #include "doctest.h"
 #include "drive.h"
+#include "consist.h"
 
 #include "physics/components/drive.h"
 #include "physics/vehicle.h"
@@ -1513,4 +1514,255 @@ TEST_CASE("EM10 - full vehicle maintains UPZ on the ventilated pair after MW2 op
 	CHECK(loco->IsSpeedCtrlEngaged());
 	CHECK(std::abs(loco->Vel - 20.0) < 0.25);
 	CHECK(loco->ShowCurrent(2) == 0.0);
+}
+
+namespace
+{
+void connectEM10(physics::Vehicle &lead, physics::Vehicle &second, VehicleEnd const end = VehicleEnd::front)
+{
+	auto const back{Opposite(*CabEnd(lead.CabOccupied()))};
+	REQUIRE(lead.Attach(back, end, &second, Coupling::coupler | Coupling::control, true, false));
+	REQUIRE(lead.CabActivisation(true));
+	REQUIRE(lead.EM10Partner() == &second);
+	REQUIRE(second.EM10Partner() == &lead);
+	REQUIRE_FALSE(second.CabMaster());
+}
+
+void preparePair(physics::Vehicle &lead, physics::Vehicle &second)
+{
+	powerUp(lead);
+	powerUp(second);
+	connectEM10(lead, second);
+	step(lead, 1.0);
+	step(second, 1.0);
+	REQUIRE(lead.SetEM10GroupContactors(true));
+	REQUIRE(second.EM10Switchgear().Status().armed);
+	REQUIRE(lead.DirectionForward());
+}
+} // namespace
+
+TEST_CASE("EM10 - crossed jumpers transmit NK, WG and the leading NJH current in either orientation")
+{
+	for (int const desk : {1, -1})
+	{
+		for (auto const end : VehicleEnds)
+		{
+			for (int const direction : {1, -1})
+			{
+				auto const facing{end == VehicleEnd::front ? 1 : -1};
+				CAPTURE(desk);
+				CAPTURE(facing);
+				CAPTURE(direction);
+				physics::Vehicle lead{0.0, "em10", "I", desk};
+				physics::Vehicle second{0.0, "em10", "II", 0};
+				powerUp(lead, "NJHCurrents=20:40:60:80:100:120:140:160:180:200:220:240:260:280");
+				powerUp(second);
+				connectEM10(lead, second, end);
+				step(lead, 1.0);
+				step(second, 1.0);
+				REQUIRE(lead.SetEM10GroupContactors(true));
+				REQUIRE(second.CabActive == facing);
+				for (int i = 1; i <= 4; ++i)
+				{
+					REQUIRE((direction == 1 ? lead.DirectionForward() : lead.DirectionBackward()));
+					CHECK(second.EM10Switchgear().Status().selector == direction * i);
+					CHECK(second.DirAbsolute == direction * facing);
+				}
+				REQUIRE(lead.IncMainCtrl(7));
+				REQUIRE(second.MainCtrlPos() == 7);
+				CHECK(step(lead, 3.0) * desk * direction > 0.0);
+				CHECK(step(second, 3.0) * facing * direction > 0.0);
+				CHECK(second.ShowCurrent(facing == direction ? 1 : 2) == doctest::Approx(140.0));
+				CHECK(second.ShowCurrent(facing == direction ? 2 : 1) == 0.0);
+				REQUIRE(lead.SetEM10GroupContactors(false));
+				CHECK_FALSE(second.lineContactors.IsClosed());
+				CHECK(step(second) == 0.0);
+			}
+		}
+	}
+}
+
+TEST_CASE("EM10 - common DSW and DWW pulses respect the other locomotive's local PAW and cutouts")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	prepareBlowers(lead);
+	prepareBlowers(second);
+	connectEM10(lead, second, VehicleEnd::rear);
+	REQUIRE(second.ToggleEM10FanCutout(VehicleEnd::rear));
+	REQUIRE(second.SelectEM10Paw(EM10Gear::Paw::mw1));
+	pulseBlowers(lead);
+	CHECK(lead.EM10Switchgear().Status().fans == EM10Gear::Fans::series);
+	CHECK(second.EM10Switchgear().Status().fans == EM10Gear::Fans::mw1);
+	lead.MotorBlowersCheck(1.0);
+	REQUIRE(lead.SetEM10GroupContactors(true));
+	REQUIRE(lead.DirectionForward());
+	REQUIRE(lead.IncMainCtrl(7));
+	CHECK(step(lead, 3.0) > 0.0);
+	CHECK(step(second, 3.0) < 0.0);
+	CHECK(second.ShowCurrent(1) == doctest::Approx(155.0));
+	CHECK(second.ShowCurrent(2) == 0.0);
+	CHECK(lead.ShowCurrent(2) == doctest::Approx(155.0));
+	REQUIRE(lead.MotorBlowersSwitchOff(true, VehicleEnd::rear));
+	REQUIRE(lead.MotorBlowersSwitchOff(false, VehicleEnd::rear));
+	CHECK(second.EM10Switchgear().Status().fans == EM10Gear::Fans::off);
+	CHECK_FALSE(second.lineContactors.IsClosed());
+}
+
+TEST_CASE("EM10 - the leading UPZ supplies the other CBL in traction and ED without make-up air")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	preparePair(lead, second);
+	REQUIRE(lead.DirectionForward());
+	setNV(lead, 20.0);
+	second.SpeedCtrlInc();
+	CHECK(second.SpeedCtrlValue == 0.0);
+	REQUIRE(lead.IncMainCtrl(7));
+	lead.SetSpeedForTest(19.0);
+	second.SetSpeedForTest(18.5);
+	REQUIRE(step(lead, 3.0) > 0.0);
+	REQUIRE(step(second, 3.0) > 0.0);
+	CHECK(lead.IsSpeedCtrlEngaged());
+	CHECK_FALSE(second.IsSpeedCtrlEngaged());
+	CHECK(second.ShowCurrent(1) == doctest::Approx(lead.ShowCurrent(1)));
+	CHECK(second.ShowCurrent(1) < 155.0);
+	lead.SetSpeedForTest(25.0);
+	second.SetSpeedForTest(25.0);
+	CHECK(step(lead) < 0.0);
+	CHECK(step(second) == doctest::Approx(lead.Ft()));
+	CHECK(second.EM10Brake().armature == doctest::Approx(155.0));
+	CHECK(second.EM10Brake().supplement == 0.0);
+	REQUIRE(lead.DecMainCtrl(7));
+	CHECK(step(second) == 0.0);
+}
+
+TEST_CASE("EM10 - manual H5 is shared and each locomotive blends its own shortfall")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	preparePair(lead, second);
+	lead.SetSpeedForTest(15.0);
+	second.SetSpeedForTest(15.0);
+	REQUIRE(lead.DynamicBrakeLevelSet(1.0));
+	CHECK(second.DynamicBrakeRatio() == 1.0);
+	CHECK(step(lead) == doctest::Approx(-155000.0));
+	CHECK(step(second) == doctest::Approx(-155000.0));
+	REQUIRE(second.MainSwitch(false, range_t::local));
+	CHECK(step(second) == 0.0);
+	CHECK(second.EM10Brake().supplement == 1.0);
+	CHECK(step(lead) == doctest::Approx(-155000.0));
+	CHECK(lead.EM10Brake().supplement == 0.0);
+	REQUIRE(lead.DynamicBrakeLevelSet(0.0));
+	step(second);
+	CHECK(second.EM10Brake().supplement == 0.0);
+}
+
+TEST_CASE("EM10 - a PT2 trip on locomotive II leaves the first WS and SG alone")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	preparePair(lead, second);
+	REQUIRE(lead.IncMainCtrl(14));
+	REQUIRE(step(lead, 6.0) > 0.0);
+	REQUIRE(step(second, 6.0) > 0.0);
+	second.SetEquipmentFaults(EquipmentFault::tractionPulse2);
+	CHECK(step(second) == 0.0);
+	CHECK_FALSE(second.lineBreaker.IsClosed());
+	CHECK(lead.EM10Partner()->EM10Switchgear().Status().pn[1]);
+	CHECK(lead.EM10Partner()->EM10Switchgear().Status().nul);
+	CHECK_FALSE(lead.EM10Switchgear().Overload());
+	CHECK(lead.lineBreaker.IsClosed());
+	CHECK(lead.lineContactors.IsClosed());
+	CHECK(step(lead) > 0.0);
+	CHECK(lead.ShowCurrent(2) == doctest::Approx(310.0));
+}
+
+TEST_CASE("EM10 - a lost jumper or released desk clears the remote traction order")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	preparePair(lead, second);
+	REQUIRE(lead.IncMainCtrl(7));
+	REQUIRE(step(second, 3.0) > 0.0);
+	SUBCASE("only the control jumper is disconnected after restoring a save")
+	{
+		simulation::snapshot::record saved;
+		second.SnapshotSave(saved);
+		second.SnapshotLoad(saved);
+		CHECK(step(second) > 0.0);
+		REQUIRE(lead.Attach(VehicleEnd::rear, VehicleEnd::front, &second, Coupling::coupler, true, false));
+		CHECK(lead.EM10Partner() == nullptr);
+	}
+	SUBCASE("the driver releases the cab")
+	{
+		REQUIRE(lead.CabDeactivisation(true));
+		CHECK(lead.MainCtrlPos() == 0);
+	}
+	CHECK(step(second) == 0.0);
+	CHECK(second.CabActive == 0);
+	CHECK(second.DirAbsolute == 0);
+	CHECK(second.MainCtrlPos() == 0);
+	CHECK_FALSE(second.EM10Switchgear().Status().armed);
+	CHECK_FALSE(second.lineContactors.IsClosed());
+}
+
+TEST_CASE("EM10 - a pair starts and accelerates together on a 3 kV track")
+{
+	test::consist train;
+	auto fixture{em10Fixture()};
+	fixture.set("Cntrl", "LineContactorsInterlock", "MotorBlowers").set("Cntrl", "MotorBlowersStart", "Manual");
+	auto &lead{train.add(fixture, 1).physics()};
+	auto const jumper{Coupling::coupler | Coupling::brakeHose | Coupling::mainHose | Coupling::control};
+	auto &second{train.add(fixture, 0, jumper).physics()};
+	auto const driver{test::driving(train)};
+	test::track const dry{.friction = 0.25, .voltage = test::catenary_3kv, .name = "EM10 pair"};
+	REQUIRE(test::start_up(driver, dry));
+	test::release_brakes(lead);
+	test::drive(driver, dry, 30.0);
+	REQUIRE(lead.EM10Partner() == &second);
+	REQUIRE(second.lineBreaker.IsClosed());
+	REQUIRE(second.EM10Switchgear().VentilationReady());
+	REQUIRE(lead.DirectionBackward());
+	REQUIRE(lead.SetEM10GroupContactors(true));
+	REQUIRE(second.lineContactors.IsClosed());
+	REQUIRE(lead.DirectionForward());
+	REQUIRE(lead.IncMainCtrl(7));
+	test::drive(driver, dry, 5.0);
+	CHECK(lead.ShowCurrent(1) == doctest::Approx(155.0));
+	CHECK(second.ShowCurrent(1) == doctest::Approx(155.0));
+	CHECK(lead.Vel > 1.0);
+	CHECK(second.Vel > 1.0);
+	REQUIRE(lead.DecMainCtrl(7));
+	REQUIRE(lead.DirectionForward()); // PA
+	setNV(lead, 20.0);
+	REQUIRE(lead.IncMainCtrl(7));
+	test::drive(driver, dry, 40.0);
+	CHECK(lead.IsSpeedCtrlEngaged());
+	CHECK_FALSE(second.IsSpeedCtrlEngaged());
+	CHECK(std::abs(lead.Vel - 20.0) < 0.25);
+	CHECK(std::abs(second.Vel - 20.0) < 0.25);
+}
+
+TEST_CASE("EM10 - a blocked reverser on II cannot produce traction in the wrong direction")
+{
+	physics::Vehicle lead{0.0, "em10", "I", 1};
+	physics::Vehicle second{0.0, "em10", "II", 0};
+	preparePair(lead, second);
+	second.SetSpeedForTest(3.0);
+	REQUIRE(lead.DirectionBackward());
+	REQUIRE(lead.DirectionBackward());
+	REQUIRE(lead.IncMainCtrl(7));
+	CHECK(second.DirAbsolute == 1);
+	CHECK(step(second, 3.0) == 0.0);
+	CHECK(second.ShowCurrent(1) == 0.0);
+	CHECK(step(lead, 3.0) < 0.0);
+	REQUIRE(lead.DecMainCtrl(7));
+	step(lead);
+	second.SetSpeedForTest(0.0);
+	REQUIRE(lead.DirectionForward());
+	REQUIRE(lead.DirectionBackward());
+	CHECK(second.DirAbsolute == -1);
+	REQUIRE(lead.IncMainCtrl(7));
+	CHECK(step(second, 3.0) < 0.0);
 }

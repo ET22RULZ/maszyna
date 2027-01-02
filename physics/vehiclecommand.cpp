@@ -22,7 +22,7 @@ namespace
 using enum VehicleCommand;
 
 // the names of the commands, as the scenery files write them
-constexpr std::array<std::pair<VehicleCommand, std::string_view>, 61> commandNames{{
+constexpr std::array<std::pair<VehicleCommand, std::string_view>, 64> commandNames{{
     {mainController, "MainCtrl"},
     {secondaryController, "ScndCtrl"},
     {integratedController, "EIMIC"},
@@ -82,6 +82,9 @@ constexpr std::array<std::pair<VehicleCommand, std::string_view>, 61> commandNam
     {setDamage, "SetDamage"},
     {load, "Load="},
     {unload, "UnLoad="},
+    {em10Selector, "EM10Selector"},
+    {em10Groups, "EM10Groups"},
+    {em10Brake, "EM10Brake"},
     {none, ""},
     {unknown, ""},
 }};

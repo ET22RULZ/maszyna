@@ -111,8 +111,8 @@ These commands have no default key bindings. The cab dictionary reports
 `em10_paw` as 0 for both, 1 for MW1 alone and 2 for MW2 alone.
 Snapshots store the holding circuits, PAW, OS, fan cutouts, operating
 mode and elapsed series time in `em10cool`. Older saves require a fresh
-start when the fan interlock is enabled. Fan current, motor temperature,
-contactor transients and multiple working remain outside this model.
+start when the fan interlock is enabled. Fan current, motor temperature and
+contactor transients remain outside this model.
 
 ## Overcurrent protection and restart
 
@@ -198,6 +198,54 @@ in the direction of the error. A change of NV clears the integral, as does
 an error outside that band opposing the stored effort. Snapshots save it
 under `em10upz` alongside the existing `speedctrl` and `speedctrlstate`.
 The insufficient ED warning and individual speed sensor faults are pending.
+
+## Multiple working
+
+The 405E DTR, volume I, III N sections 3.5–3.12, 5.3 and 7.2 (PDF pages
+26–28, 30, 33, 43 and 54) describes a pair of locomotives. For a test,
+couple two thyristor locomotives directly. Use matching `ControlType`
+values on the joined ends and include the control cable (flag 4) in both
+the allowed and the actual coupling. A coupling of 39 combines the screw
+coupling, brake pipe, main reservoir pipe and control cable. The control
+cable does not supply traction voltage.
+
+1. Activate the outer desk of locomotive I with the controllers at zero.
+   This assigns the remote role to locomotive II. The simulation uses
+   cab activation and the jumper in place of separate multiple-working
+   switches. Either end of II may face I.
+2. Supply both locomotives, start ventilation and press WG. The start
+   and stop pulses operate both sets of blowers. The PAW setting, OS
+   disconnectors, fan cutouts and SG holding circuits belong to each
+   locomotive. A failed pickup requires a new WG command.
+3. Select NK and set NJH on I. The model represents the selection on
+   wires 208 and 209 by sending the NK position. The crossed jumper
+   determines the orientation of II. Each locomotive uses the desk table
+   above for single-pair running. Its own PBN can refuse a change. A
+   selector mismatch inhibits traction and ED on II. Return through
+   neutral at rest after current decays to synchronise the selectors.
+4. In PA or TA set NV only on I. Its UPZ supplies the automatic current
+   or ED order. II uses the latest computed order, which can be one
+   physics step old if II runs first. Both use the current calibration
+   of I and apply local supply, adhesion and protection limits. Manual
+   NJH braking reaches both locomotives. Each computes its own air
+   supplement. Automatic ED alone never requests make-up air.
+5. Release the desk to clear both sets of controls. Removing the cable
+   also clears the remote orders and drops SG on II at its next traction
+   step. After reconnecting, activate the desk again. Snapshots record
+   the remote role in `em10remote` and recompute the UPZ output on I.
+
+A converter trip opens WS on the affected locomotive. In the leading
+cab dictionary `em10_multiple` indicates a recognised partner.
+`em10_l12` reports a modelled PN or NUL trip on either locomotive and
+`em10_l13` identifies such a trip on II. Use `em10_remote_pn1`,
+`em10_remote_pn2` and `em10_remote_nul` for details. These indications
+cover only the traction protections implemented here. Separate WS
+buttons for I and II, the complete lamp circuits and individual jumper
+wire faults remain to be modelled.
+
+The running test uses two vehicles with 4E auxiliary equipment and brakes
+on a 3 kV track. It checks both armature ammeters at NJH 7 and both speeds
+after switching to PA with NV at 20 km/h. It is an integration check.
 
 ## Filter and traction release
 
@@ -388,4 +436,4 @@ The continuous rating of 122.2 kN at 28.2 km/h is a separate operating point
 from maximum starting current.
 
 Filter discharge and LF dynamics, ED slide current regulation,
-excitation losses, PHED and UPZ calibration and multiple working remain separate steps.
+excitation losses, PHED and UPZ calibration remain separate steps.

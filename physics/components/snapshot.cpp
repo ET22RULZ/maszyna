@@ -723,6 +723,7 @@ struct physics::Vehicle::snapshot_members
 			}
 			Entry.set_numbers("em10pt", numbers);
 			Entry.set("em10upz", V.em10Regulator.Integral());
+			Entry.set("em10remote", V.em10Remote);
 			auto const &pairs{V.em10Circuit->Branches()};
 			Entry.set_numbers("em10slip", std::array{pairs[0].slipping ? 1.0 : 0.0, pairs[1].slipping ? 1.0 : 0.0});
 			auto const &ed{V.em10Brake};
@@ -1101,6 +1102,9 @@ struct physics::Vehicle::snapshot_members
 		{
 			speedctrl.BrakeIntervention = false;
 			V.em10Regulator.Reset();
+			V.em10UpzOrder = {};
+			V.em10Remote = false;
+			Entry.get("em10remote", V.em10Remote);
 			if (!em10::SpeedRegulator::ValidTarget(V.SpeedCtrlValue))
 			{
 				Entry.refuse("speedctrl", "invalid NV speed");

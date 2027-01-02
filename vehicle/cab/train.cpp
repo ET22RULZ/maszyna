@@ -337,6 +337,14 @@ std::shared_ptr<dictionary_source> TTrain::GetTrainState(dictionary_source const
 		dict->insert("em10_pn1", gear.pn[0]); // LU5
 		dict->insert("em10_pn2", gear.pn[1]); // LU6
 		dict->insert("em10_nul", gear.nul);
+		auto const *second{controlled->CabMaster() ? controlled->EM10Partner() : nullptr};
+		auto const remoteTrip{second && second->EM10Switchgear().Overload()};
+		dict->insert("em10_multiple", second != nullptr);
+		dict->insert("em10_l12", controlled->EM10Switchgear().Overload() || remoteTrip);
+		dict->insert("em10_l13", remoteTrip);
+		dict->insert("em10_remote_pn1", second && second->EM10Switchgear().Status().pn[0]);
+		dict->insert("em10_remote_pn2", second && second->EM10Switchgear().Status().pn[1]);
+		dict->insert("em10_remote_nul", second && second->EM10Switchgear().Status().nul);
 		auto const groups{controlled->EM10Switchgear().Groups(controlled->CabActive)};
 		dict->insert("em10_sg1", groups[0]);
 		dict->insert("em10_sg2", groups[1]);

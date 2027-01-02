@@ -1017,6 +1017,8 @@ bool physics::Vehicle::LoadFIZ_Parse(cParser &fizparser)
 	}
 	loadFizCircuit(fizlines);
 	em10Circuit.reset();
+	em10Remote = false;
+	em10UpzOrder = {};
 	em10Switchgear = {};
 	em10Brake = {};
 	if (auto const engine{fizlines.find("Engine")}; engine != fizlines.end() && !loadEM10Circuit(engine->second))

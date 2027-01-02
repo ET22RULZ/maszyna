@@ -91,6 +91,10 @@ enum class VehicleCommand
 	load, // Load=<name of the load>
 	unload, // UnLoad=<name of the load>
 	setDamage, // SetDamage
+	// 405E multiple working
+	em10Selector, // EM10Selector
+	em10Groups, // EM10Groups
+	em10Brake, // EM10Brake
 };
 
 // a command read from its text, with the name of the load for Load= and UnLoad=

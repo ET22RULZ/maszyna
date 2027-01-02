@@ -160,7 +160,62 @@ void physics::Vehicle::syncEM10Blowers()
 	}
 }
 
+// 405E III N 3.8 and 3.11. The crossed jumpers put the cab facing the
+// leader in control of locomotive II, regardless of which end is coupled.
+physics::Vehicle const *physics::Vehicle::EM10Partner() const
+{
+	auto const desk{CabEnd(CabActive)};
+	if (!em10Circuit || !desk || pulleeMode)
+	{
+		return nullptr;
+	}
+	auto const end{cabMaster ? Opposite(*desk) : *desk};
+	auto const &wire{Couplers[end]};
+	auto const *other{wire.Connected};
+	if (!wire.CouplingFlag.HasAll(Coupling::control) || !other || !other->em10Circuit || other->pulleeMode || other->cabMaster == cabMaster)
+	{
+		return nullptr;
+	}
+	auto const otherDesk{CabEnd(other->CabActive)};
+	if (!otherDesk || (cabMaster && !other->em10Remote))
+	{
+		return nullptr;
+	}
+	auto const otherEnd{cabMaster ? *otherDesk : Opposite(*otherDesk)};
+	auto const &back{other->Couplers[otherEnd]};
+	if (wire.ConnectedNr != NumberOf(otherEnd) || back.Connected != this || back.ConnectedNr != NumberOf(end) || !back.CouplingFlag.HasAll(Coupling::control))
+	{
+		return nullptr;
+	}
+	return other;
+}
+
+void physics::Vehicle::releaseEM10Controls()
+{
+	em10Remote = false;
+	em10Switchgear.Neutral();
+	DirActive = 0;
+	DirAbsolute = 0;
+	mainCtrlPos = 0;
+	brakes.electrodynamic.controllerPosition = 0.0;
+	SpeedCtrlValue = 0.0;
+	SpeedCtrlUnit.IsActive = false;
+	em10Regulator.Reset();
+	em10UpzOrder = {};
+	setEM10GroupsLocal(false);
+}
+
 bool physics::Vehicle::SetEM10GroupContactors(bool const close)
+{
+	// WG supplies both pickup circuits. A local trip is not a WG command.
+	if (cabMaster && EM10Partner() && (!close || (DirActive == 0 && MainCtrlPos() == 0 && DynamicBrakeRatio() == 0.0)))
+	{
+		SendCtrlToNext(VehicleCommand::em10Groups, close ? 1.0 : 0.0, CabActive);
+	}
+	return setEM10GroupsLocal(close);
+}
+
+bool physics::Vehicle::setEM10GroupsLocal(bool const close)
 {
 	if (!em10Circuit)
 	{
@@ -231,6 +286,13 @@ bool physics::Vehicle::resetEM10Protection(int const relays)
 
 void physics::Vehicle::EM10TractionForce(double const dt)
 {
+	auto const *lead{em10Remote ? EM10Partner() : nullptr};
+	if (em10Remote && !lead)
+	{
+		// A disconnected jumper must not leave the last order latched.
+		releaseEM10Controls();
+		CabActive = 0;
+	}
 	auto &circuit{*em10Circuit};
 	auto const voltage{lineBreaker.IsClosed() ? std::abs(EngineVoltage) : 0.0};
 	auto const &gear{em10Switchgear.Status()};
@@ -243,9 +305,9 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	}
 	if (!gear.armed || !lineContactors.IsClosed() || FuseFlag || lineContactors.IsForcedOpen() || !LineContactorsInterlockReleased() || CabActive == 0)
 	{
-		SetEM10GroupContactors(false);
+		setEM10GroupsLocal(false);
 	}
-	auto const notch{std::clamp(MainCtrlPowerPos(), 0, em10::TractionCircuit::notchCount)};
+	auto const notch{std::clamp(lead ? lead->MainCtrlPowerPos() : MainCtrlPowerPos(), 0, em10::TractionCircuit::notchCount)};
 	auto const local{em10::RheostaticBrake::LocalDemand(DynamicBrakeRatio())};
 	// EStED exposes its pilot pressure independently of the ED share it releases.
 	auto const maximum{brakes.config.maxCylinderPressure[3]};
@@ -253,21 +315,31 @@ void physics::Vehicle::EM10TractionForce(double const dt)
 	auto const pilot{blend ? brakes.distributor->GetEDBCP() : 0.0};
 	auto const train{pilot > 0.05 ? std::min(pilot / maximum, 1.0) : 0.0};
 	auto const selected{em10Switchgear.Groups(CabActive)};
-	auto const supplied{DirAbsolute != 0 && gear.selector * DirActive > 0 && ready && gear.bypass && (selected[0] || selected[1])};
-	auto const limit{notch > 0 ? circuit.config.notchCurrents[notch - 1] : 0.0};
+	auto const aligned{!lead || gear.selector == lead->em10Switchgear.Status().selector};
+	auto const supplied{aligned && DirAbsolute != 0 && gear.selector * DirActive > 0 && ready && gear.bypass && (selected[0] || selected[1])};
+	// The leader sends amperes, not a reference to the other NJH table.
+	auto const &source{lead ? *lead->em10Circuit : circuit};
+	auto const limit{notch > 0 ? source.config.notchCurrents[notch - 1] : 0.0};
 	auto const automatic{em10Switchgear.Automatic()};
 	auto const &groups{circuit.Branches()};
 	// PHS closes above 0.145 MPa. Residual cylinder pressure after release
 	// can persist long after the driver's demand and pilot pressure have gone.
 	constexpr double phs{1.45}; // bar
-	auto const service{HasDriverCab() && brakes.driverValve && brakes.HandlePosition() >= brakes.driverValve->GetPos(bh_MB)};
+	auto const service{!lead && HasDriverCab() && brakes.driverValve && brakes.HandlePosition() >= brakes.driverValve->GetPos(bh_MB)};
 	auto const manualBrake{service || train > 0.0 || DynamicBrakeRatio() > 0.0 || brakes.IndependentPosition() > 0.0 || brakes.cylinderPressure > phs};
 	auto const permitted{MotorConnectorsCheck()};
-	SpeedCtrlUnit.IsActive = automatic && supplied && permitted && !pulleeMode && !manualBrake && notch > 0 &&
+	SpeedCtrlUnit.IsActive = !lead && automatic && supplied && permitted && !pulleeMode && !manualBrake && notch > 0 &&
 	                         SpeedCtrlValue > 0.0 && em10::SpeedRegulator::ValidTarget(SpeedCtrlValue);
-	auto const upz{em10Regulator.Update(dt, SpeedCtrlValue, Vel, SpeedCtrlUnit.IsActive ? limit : 0.0,
-	                                   groups[0].slipping || groups[1].slipping)};
-	auto const current{automatic ? upz.current : limit};
+	// Only locomotive I powers RUPZ. Locomotive II receives its last CBL
+	// order and applies local current, adhesion and brake interlocks.
+	em10UpzOrder = em10Regulator.Update(dt, SpeedCtrlValue, Vel, SpeedCtrlUnit.IsActive ? limit : 0.0,
+	                                   groups[0].slipping || groups[1].slipping);
+	auto upz{em10UpzOrder};
+	if (lead && automatic && limit > 0.0 && !manualBrake && lead->SpeedCtrlUnit.IsActive)
+	{
+		upz = lead->em10UpzOrder;
+	}
+	auto const current{automatic ? std::min(upz.current, limit) : limit};
 	auto const demand{std::max({local, train, upz.brake})};
 	// The pressure switch inhibits motoring. Driver ED remains available while air supplements it.
 	auto const active{permitted && supplied && current > 0.0 && DynamicBrakeRatio() == 0.0 && demand == 0.0 &&

@@ -29,7 +29,17 @@ bool physics::Vehicle::stepEM10Selector(int const step)
 	auto const position{em10Switchgear.Status().selector};
 	DirActive = (position > 0) - (position < 0);
 	DirAbsolute = DirActive * CabActive;
-	SendCtrlToNext(VehicleCommand::direction, DirActive, CabActive);
+	if (!em10Remote)
+	{
+		if (EM10Partner())
+		{
+			SendCtrlToNext(VehicleCommand::em10Selector, position, CabActive);
+		}
+		else
+		{
+			SendCtrlToNext(VehicleCommand::direction, DirActive, CabActive);
+		}
+	}
 	return true;
 }
 
@@ -120,6 +130,10 @@ bool physics::Vehicle::CabActivisation(bool const Enforce)
 	}
 	if (OK)
 	{
+		if (em10Remote)
+		{
+			releaseEM10Controls();
+		}
 		CabActive = cabOccupied; // the control is in the cab with the crew
 		DirAbsolute = DirActive * CabActive;
 		cabMaster = true;
@@ -166,12 +180,7 @@ bool physics::Vehicle::CabDeactivisation(bool const Enforce)
 		}
 		if (em10Circuit)
 		{
-			em10Switchgear.Neutral();
-			SpeedCtrlValue = 0.0;
-			SpeedCtrlUnit.IsActive = false;
-			em10Regulator.Reset();
-			DynamicBrakeLevelSet(0.0);
-			SetEM10GroupContactors(false);
+			releaseEM10Controls();
 		}
 		if (em10Circuit || (InactiveCabFlag & activation::neutraldirection))
 		{

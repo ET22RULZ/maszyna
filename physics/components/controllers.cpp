@@ -1447,7 +1447,7 @@ void physics::Vehicle::SpeedCtrlInc()
 {
 	if (em10Circuit)
 	{
-		if (CabActive != 0)
+		if (CabActive != 0 && !em10Remote)
 		{
 			stepNV(em10Regulator, SpeedCtrlValue, 1);
 		}
@@ -1464,7 +1464,7 @@ void physics::Vehicle::SpeedCtrlDec()
 {
 	if (em10Circuit)
 	{
-		if (CabActive != 0)
+		if (CabActive != 0 && !em10Remote)
 		{
 			stepNV(em10Regulator, SpeedCtrlValue, -1);
 		}

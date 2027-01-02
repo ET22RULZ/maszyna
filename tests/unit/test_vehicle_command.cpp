@@ -10,7 +10,7 @@
 
 TEST_CASE("vehicle commands read back from their names") {
 	using enum VehicleCommand;
-	for (auto command{static_cast<int>(mainController)}; command <= static_cast<int>(setDamage); ++command) {
+	for (auto command{static_cast<int>(mainController)}; command <= static_cast<int>(em10Brake); ++command) {
 		auto const value{static_cast<VehicleCommand>(command)};
 		auto const name{std::string{VehicleCommandName(value)}};
 		CAPTURE(name);
